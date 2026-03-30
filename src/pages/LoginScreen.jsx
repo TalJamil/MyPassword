@@ -1,0 +1,59 @@
+import React, { useState } from 'react';
+import { useVault } from '../context/VaultContext';
+import { Shield, Eye, EyeOff } from 'lucide-react';
+
+export default function LoginScreen({ onRecovery }) {
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [shaking, setShaking] = useState(false);
+  const { unlock, error } = useVault();
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await unlock(password);
+    } catch {
+      setShaking(true);
+      setTimeout(() => setShaking(false), 500);
+    }
+  };
+
+  return (
+    <div className="auth-screen">
+      <div className={`auth-card ${shaking ? 'shake' : ''}`}>
+        <div className="auth-icon">
+          <Shield size={56} />
+        </div>
+        <h1>MyPassword</h1>
+        <p className="auth-subtitle">הזן את הסיסמה הראשית שלך</p>
+
+        <form onSubmit={handleSubmit}>
+          <div className="input-group">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="סיסמה ראשית"
+              autoFocus
+              className="input"
+            />
+            <button
+              type="button"
+              className="input-icon-btn"
+              onClick={() => setShowPassword(!showPassword)}
+            >
+              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
+          </div>
+          {error && <p className="error-text">{error}</p>}
+          <button type="submit" className="btn btn-primary btn-full" disabled={!password}>
+            פתח כספת
+          </button>
+          <button type="button" className="btn btn-ghost btn-full mt-8" onClick={onRecovery}>
+            שכחתי סיסמה
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
