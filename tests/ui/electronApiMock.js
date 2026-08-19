@@ -18,6 +18,8 @@ export function installElectronApiMock({ failWrites = false } = {}) {
     savePdfResult: null,   // set to override what the save dialog "returns"
     loadPdfResult: null,
     pickImageResult: null,
+    exportBackupResult: null,
+    importBackupResult: null,
     failWrites,
     writes: 0,
   };
@@ -60,6 +62,24 @@ export function installElectronApiMock({ failWrites = false } = {}) {
       const key = recoveryPdf.extractRecoveryKey(entry[1]);
       if (!key) return { ok: false, error: 'no-key-in-pdf' };
       return { ok: true, recoveryKey: key, fileName: entry[0].split(/[\\/]/).pop() };
+    }),
+
+    // Export just copies whatever is currently on "disk" to a path the save
+    // dialog "returns", mirroring the plain fs.copyFileSync in main.cjs.
+    exportBackup: vi.fn(async () => {
+      if (state.exportBackupResult) return state.exportBackupResult;
+      const vault = disk.get('vault.json');
+      if (!vault) return { ok: false, error: 'no-vault' };
+      const filePath = 'C:\\Users\\Test\\Documents\\MyPassword-Backup.mpbackup';
+      disk.set(filePath, vault);
+      return { ok: true, filePath };
+    }),
+
+    // Import has no default file to pick — tests stage the picked file's
+    // content via importBackupResult, the same way loadPdfResult works above.
+    importBackup: vi.fn(async () => {
+      if (state.importBackupResult) return state.importBackupResult;
+      return { ok: false, canceled: true };
     }),
 
     revealInFolder: vi.fn(async () => true),

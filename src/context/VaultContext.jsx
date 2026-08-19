@@ -278,6 +278,33 @@ export function VaultProvider({ children }) {
     if (autoLockTimer.current) clearTimeout(autoLockTimer.current);
   }, [clearSession]);
 
+  // Copies the vault file as-is to a location the user picks. No decryption
+  // happens here — the file is already a self-contained encrypted envelope
+  // (master + recovery wraps travel with the data), so the copy alone is
+  // enough to move a vault to another machine.
+  const exportBackup = useCallback(async () => {
+    if (!window.electronAPI?.exportBackup) return { ok: false, error: 'unavailable' };
+    return window.electronAPI.exportBackup();
+  }, []);
+
+  // Lets the user pick a backup file and reads it back, without touching disk.
+  // The caller confirms with the user before actually committing it with
+  // restoreBackup() below.
+  const pickBackupFile = useCallback(async () => {
+    if (!window.electronAPI?.importBackup) return { ok: false, error: 'unavailable' };
+    return window.electronAPI.importBackup();
+  }, []);
+
+  // Overwrites the vault on disk with an already-picked backup and drops back
+  // to the lock screen. The imported file carries its own master/recovery
+  // wraps and DEK — nothing currently in memory can open it, so the only sane
+  // next step is to unlock it fresh like any other vault.
+  const restoreBackup = useCallback(async (content) => {
+    await storage.write(content);
+    clearSession();
+    setIsNewUser(false);
+  }, [clearSession]);
+
   // Change master password (from within an unlocked vault).
   const changeMasterPassword = useCallback(async (currentPassword, newPassword) => {
     const raw = await storage.read();
@@ -392,6 +419,9 @@ export function VaultProvider({ children }) {
         recoverVault,
         lock,
         changeMasterPassword,
+        exportBackup,
+        pickBackupFile,
+        restoreBackup,
         toggleFavorite,
         addFolder,
         updateFolder,

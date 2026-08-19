@@ -12,6 +12,7 @@ import AddEntry from './pages/AddEntry';
 import PasswordGenerator from './pages/PasswordGenerator';
 import ChangePassword from './pages/ChangePassword';
 import SecurityDashboard from './pages/SecurityDashboard';
+import BackupRestore from './pages/BackupRestore';
 import { VaultProvider, useVault } from './context/VaultContext';
 import { ThemeProvider } from './context/ThemeContext';
 
@@ -68,6 +69,7 @@ function AppContent() {
           <Route path="/generator" element={<PasswordGenerator />} />
           <Route path="/security" element={<SecurityDashboard />} />
           <Route path="/change-password" element={<ChangePassword />} />
+          <Route path="/backup" element={<BackupRestore />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

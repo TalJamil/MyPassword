@@ -8,6 +8,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   writeVault: (data, options) => ipcRenderer.invoke('vault-write', data, options),
   vaultExists: () => ipcRenderer.invoke('vault-exists'),
 
+  // Backup export / import
+  exportBackup: () => ipcRenderer.invoke('backup-export'),
+  importBackup: () => ipcRenderer.invoke('backup-import'),
+
   // Image picker
   pickImage: () => ipcRenderer.invoke('pick-image'),
 

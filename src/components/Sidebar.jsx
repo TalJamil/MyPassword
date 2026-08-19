@@ -4,7 +4,7 @@ import { useVault } from '../context/VaultContext';
 import { useTheme } from '../context/ThemeContext';
 import ConfirmDialog from './ConfirmDialog';
 import { pickImageDataUrl, IMAGE_PICKER_ERRORS } from '../utils/imagePicker';
-import { KeyRound, Plus, Shuffle, Lock, FolderPlus, Trash2, Pencil, Sun, Moon, X, Check, ImagePlus, Shield, Star, ShieldCheck } from 'lucide-react';
+import { KeyRound, Plus, Shuffle, Lock, FolderPlus, Trash2, Pencil, Sun, Moon, X, Check, ImagePlus, Shield, Star, ShieldCheck, Database } from 'lucide-react';
 
 const FOLDER_ICONS = [
   '📁', '🔑', '🌐', '💳', '🏦', '📧', '🎮',
@@ -375,6 +375,14 @@ export default function Sidebar() {
         >
           <Shield size={20} />
           <span>שנה סיסמה ראשית</span>
+        </button>
+
+        <button
+          className={`sidebar-item ${location.pathname === '/backup' ? 'active' : ''}`}
+          onClick={() => navigate('/backup')}
+        >
+          <Database size={20} />
+          <span>גיבוי ושחזור</span>
         </button>
       </nav>
 

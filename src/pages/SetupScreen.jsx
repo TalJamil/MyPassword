@@ -3,6 +3,7 @@ import { useVault } from '../context/VaultContext';
 import { Shield, Eye, EyeOff } from 'lucide-react';
 import { getPasswordStrength, MIN_LENGTH } from '../utils/passwordGenerator';
 import RecoveryKeyCard from '../components/RecoveryKeyCard';
+import ImportBackupButton from '../components/ImportBackupButton';
 
 export default function SetupScreen() {
   const [password, setPassword] = useState('');
@@ -104,6 +105,12 @@ export default function SetupScreen() {
         <p className="auth-hint">
           הסיסמה הראשית לא נשמרת בשום מקום ולא ניתנת לאיפוס. בשלב הבא תקבל קובץ PDF עם מפתח שחזור.
         </p>
+
+        <ImportBackupButton
+          label="יש לך כבר קובץ גיבוי? ייבא אותו במקום"
+          warnOverwrite={false}
+          className="btn btn-ghost btn-full mt-8"
+        />
       </div>
     </div>
   );

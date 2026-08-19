@@ -181,6 +181,72 @@ ipcMain.handle('vault-write', async (_event, data, options) => {
 ipcMain.handle('vault-exists', async () => fs.existsSync(getVaultFile()));
 
 // ---------------------------------------------------------------------------
+// Backup export / import
+//
+// The vault file on disk is already a self-contained encrypted envelope — the
+// master-password and recovery-key wraps travel with the data, so copying it
+// as-is is enough to move a vault to another machine. Nothing here decrypts or
+// re-encrypts anything; export is a plain file copy, and import only reads the
+// chosen file back — committing it to vault.json goes through the same
+// vault-write handler (and its .bak safety net) as every other save.
+// ---------------------------------------------------------------------------
+function defaultBackupName() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `MyPassword-Backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.mpbackup`;
+}
+
+ipcMain.handle('backup-export', async () => {
+  const file = getVaultFile();
+  if (!fs.existsSync(file)) return { ok: false, error: 'no-vault' };
+
+  const result = await dialog.showSaveDialog(mainWindow ?? undefined, {
+    title: 'שמור גיבוי כספת',
+    defaultPath: path.join(app.getPath('documents'), defaultBackupName()),
+    filters: [{ name: 'MyPassword Backup', extensions: ['mpbackup'] }],
+    properties: ['createDirectory', 'showOverwriteConfirmation'],
+  });
+  if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+
+  try {
+    fs.copyFileSync(file, result.filePath);
+    return { ok: true, filePath: result.filePath };
+  } catch (err) {
+    return { ok: false, error: 'write-failed', detail: String(err && err.message) };
+  }
+});
+
+ipcMain.handle('backup-import', async () => {
+  const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+    title: 'בחר קובץ גיבוי לייבוא',
+    filters: [{ name: 'MyPassword Backup', extensions: ['mpbackup', 'json'] }],
+    properties: ['openFile'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { ok: false, canceled: true };
+
+  let raw;
+  try {
+    raw = fs.readFileSync(result.filePaths[0], 'utf-8');
+  } catch {
+    return { ok: false, error: 'read-failed' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: 'invalid-file' };
+  }
+  // The full crypto envelope is validated for real when the renderer next tries
+  // to unlock it with a password or recovery key; this only rules out a file
+  // that is obviously not a vault at all, before it gets anywhere near disk.
+  const looksLikeVault = parsed && typeof parsed === 'object' && 'data' in parsed;
+  if (!looksLikeVault) return { ok: false, error: 'invalid-file' };
+
+  return { ok: true, content: raw, fileName: path.basename(result.filePaths[0]) };
+});
+
+// ---------------------------------------------------------------------------
 // Image picker
 // ---------------------------------------------------------------------------
 const MAX_ICON_BYTES = 2 * 1024 * 1024;

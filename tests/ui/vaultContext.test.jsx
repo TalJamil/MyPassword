@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, act, waitFor, cleanup } from '@testing-library/react';
 import { VaultProvider, useVault } from '../../src/context/VaultContext.jsx';
 import { installElectronApiMock, uninstallElectronApiMock } from './electronApiMock.js';
-import { unlockVault } from '../../src/utils/crypto.js';
+import { unlockVault, createVault } from '../../src/utils/crypto.js';
 
 const PASSWORD = 'context-test-password';
 const TIMEOUT = 120_000;
@@ -229,6 +229,61 @@ describe('unlock', () => {
     );
     await waitFor(() => expect(api.loading).toBe(false));
     expect(api.isNewUser).toBe(false);
+  }, TIMEOUT);
+});
+
+describe('backup export/import', () => {
+  it('exports a copy of exactly what is on disk', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Gmail' }); });
+
+    let result;
+    await act(async () => { result = await api.exportBackup(); });
+
+    expect(result.ok).toBe(true);
+    expect(harness.state.disk.get(result.filePath)).toBe(harness.state.disk.get('vault.json'));
+  }, TIMEOUT);
+
+  it('reports export as unavailable outside Electron', async () => {
+    await mountUnlocked();
+    delete window.electronAPI.exportBackup;
+
+    let result;
+    await act(async () => { result = await api.exportBackup(); });
+    expect(result).toEqual({ ok: false, error: 'unavailable' });
+  }, TIMEOUT);
+
+  it('restoreBackup overwrites the vault, keeps the old one as a .bak, and drops to the lock screen', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Original' }); });
+    const original = harness.state.disk.get('vault.json');
+
+    // A vault "brought from another computer" — a completely independent
+    // envelope under its own password, the way a real imported backup would be.
+    const OTHER_PASSWORD = 'a-different-computers-password';
+    const otherVault = await createVault(OTHER_PASSWORD, { entries: [{ id: 'x', title: 'Imported' }], folders: [], customCategories: [] });
+
+    await act(async () => { await api.restoreBackup(otherVault.serialized); });
+
+    expect(api.isUnlocked).toBe(false);
+    expect(api.isNewUser).toBe(false);
+    expect(api.entries).toEqual([]);
+    expect(harness.state.disk.get('vault.json')).toBe(otherVault.serialized);
+    expect(harness.state.disk.get('vault.json.bak')).toBe(original);
+
+    // The old password no longer opens what's on disk; the imported one does.
+    await expect(unlockVault(harness.state.disk.get('vault.json'), PASSWORD)).rejects.toThrow();
+    const reopened = await unlockVault(harness.state.disk.get('vault.json'), OTHER_PASSWORD);
+    expect(reopened.data.entries[0].title).toBe('Imported');
+  }, TIMEOUT);
+
+  it('reports pickBackupFile as unavailable outside Electron', async () => {
+    await mountUnlocked();
+    delete window.electronAPI.importBackup;
+
+    let result;
+    await act(async () => { result = await api.pickBackupFile(); });
+    expect(result).toEqual({ ok: false, error: 'unavailable' });
   }, TIMEOUT);
 });
 
