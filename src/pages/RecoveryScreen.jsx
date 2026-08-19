@@ -24,7 +24,8 @@ export default function RecoveryScreen({ onBack }) {
   const [newRecoveryKey, setNewRecoveryKey] = useState(null);
   const [restoring, setRestoring] = useState(false);
   const [shaking, setShaking] = useState(false);
-  const { recoverVault, enterVault, error } = useVault();
+  const [formError, setFormError] = useState('');
+  const { recoverVault, commitPendingVault, enterVault, error } = useVault();
 
   const strength = getPasswordStrength(newPassword);
   const isValidPassword = newPassword.length >= MIN_LENGTH && newPassword === confirm;
@@ -52,9 +53,19 @@ export default function RecoveryScreen({ onBack }) {
     e.preventDefault();
     if (!isValidPassword || !keyReady || restoring) return;
     setRestoring(true);
+    setFormError('');
     try {
-      setNewRecoveryKey(await recoverVault(recoveryKey, newPassword));
-    } catch {
+      const key = await recoverVault(recoveryKey, newPassword);
+      // The re-keyed vault is on disk before its new recovery key is shown. The
+      // other order left a user who saved the new PDF but never reached the last
+      // button holding a key that opened nothing — the file on disk still had
+      // the old recovery wrapper.
+      await commitPendingVault();
+      setNewRecoveryKey(key);
+    } catch (err) {
+      // A failure to *write* the re-keyed vault reports nothing through the
+      // context, so without this the screen would just shake in silence.
+      setFormError(err?.message || 'שחזור הכספת נכשל');
       setShaking(true);
       setTimeout(() => setShaking(false), 500);
     } finally {
@@ -69,7 +80,7 @@ export default function RecoveryScreen({ onBack }) {
         <RecoveryKeyCard
           recoveryKey={newRecoveryKey}
           title="הכספת שוחזרה!"
-          description="הסיסמה הראשית שונתה בהצלחה, ונוצר מפתח שחזור חדש. קובץ ה-PDF הקודם כבר אינו בתוקף — שמור את החדש במקומו."
+          description="הסיסמה הראשית שונתה בהצלחה ונשמרה, ונוצר מפתח שחזור חדש. קובץ ה-PDF הקודם כבר אינו בתוקף — שמור את החדש במקומו."
           onDone={enterVault}
         />
       </div>
@@ -184,7 +195,7 @@ export default function RecoveryScreen({ onBack }) {
             {confirm && newPassword !== confirm && (
               <p className="error-text">הסיסמאות לא תואמות</p>
             )}
-            {error && <p className="error-text">{error}</p>}
+            {(formError || error) && <p className="error-text">{formError || error}</p>}
 
             <button type="submit" className="btn btn-primary btn-full" disabled={!isValidPassword || restoring}>
               {restoring ? 'משחזר את הכספת...' : 'שחזר כספת'}

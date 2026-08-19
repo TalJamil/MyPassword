@@ -33,6 +33,7 @@ export default function RecoveryKeyCard({
   const [revealed, setRevealed] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const [doneError, setDoneError] = useState('');
 
   const canContinue = (savedPath || revealed) && confirmed && !finishing;
 
@@ -59,10 +60,15 @@ export default function RecoveryKeyCard({
     }
   };
 
+  // A rejection here used to disappear: the button simply re-enabled itself and
+  // the user was left pressing it with no idea why nothing happened.
   const handleDone = async () => {
     setFinishing(true);
+    setDoneError('');
     try {
       await onDone();
+    } catch (err) {
+      setDoneError(err?.message || 'פתיחת הכספת נכשלה. נסה שוב.');
     } finally {
       setFinishing(false);
     }
@@ -140,6 +146,7 @@ export default function RecoveryKeyCard({
       <button className="btn btn-primary btn-full" disabled={!canContinue} onClick={handleDone}>
         {finishing ? 'פותח את הכספת...' : doneLabel}
       </button>
+      {doneError && <p className="error-text">{doneError}</p>}
       {!savedPath && !revealed && (
         <p className="auth-hint">שמור את הקובץ כדי להמשיך.</p>
       )}

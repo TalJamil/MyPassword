@@ -3,7 +3,6 @@ import { useVault } from '../context/VaultContext';
 import { Shield, Eye, EyeOff } from 'lucide-react';
 import { getPasswordStrength, MIN_LENGTH } from '../utils/passwordGenerator';
 import RecoveryKeyCard from '../components/RecoveryKeyCard';
-import ImportBackupButton from '../components/ImportBackupButton';
 
 export default function SetupScreen() {
   const [password, setPassword] = useState('');
@@ -12,7 +11,7 @@ export default function SetupScreen() {
   const [generatedKey, setGeneratedKey] = useState(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
-  const { setup, enterVault } = useVault();
+  const { setup, commitPendingVault, enterVault } = useVault();
 
   const strength = getPasswordStrength(password);
   const isValid = password.length >= MIN_LENGTH && password === confirm;
@@ -25,7 +24,12 @@ export default function SetupScreen() {
     try {
       // Deriving the wrapping keys takes ~1s by design, so the button has to
       // show that something is happening rather than appear to do nothing.
-      setGeneratedKey(await setup(password));
+      const key = await setup(password);
+      // The vault is written to disk before its recovery key is ever shown, so
+      // the key on the next screen is always the key the file on disk actually
+      // carries — even if the app dies before the user finishes saving the PDF.
+      await commitPendingVault();
+      setGeneratedKey(key);
     } catch (err) {
       setError(err.message || 'יצירת הכספת נכשלה');
     } finally {
@@ -106,11 +110,9 @@ export default function SetupScreen() {
           הסיסמה הראשית לא נשמרת בשום מקום ולא ניתנת לאיפוס. בשלב הבא תקבל קובץ PDF עם מפתח שחזור.
         </p>
 
-        <ImportBackupButton
-          label="יש לך כבר קובץ גיבוי? ייבא אותו במקום"
-          warnOverwrite={false}
-          className="btn btn-ghost btn-full mt-8"
-        />
+        <p className="auth-hint">
+          מעביר כספת ממחשב אחר? צור כאן כספת חדשה, ואז ייבא את קובץ הגיבוי מתוך "גיבוי ושחזור".
+        </p>
       </div>
     </div>
   );

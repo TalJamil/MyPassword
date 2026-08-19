@@ -265,11 +265,18 @@ body {
 /* ============================
    Auth Screens
    ============================ */
+/* `margin: auto` on the card rather than `align-items: center` on the screen.
+   Both centre a card that fits, but a centred flex item that is taller than its
+   container overflows past *both* edges, and the part above the top cannot be
+   scrolled to at all — the body is `overflow: hidden`. That is what put the
+   bottom of the taller auth cards (the recovery-key step in particular) out of
+   reach in a short window: the buttons were rendered, just unclickable. */
 .auth-screen {
   flex: 1;
   display: flex;
-  align-items: center;
   justify-content: center;
+  overflow-y: auto;
+  padding: 24px 16px;
   background: var(--bg-primary);
   background-image: radial-gradient(ellipse at 50% 0%, var(--accent-glow) 0%, transparent 60%);
 }
@@ -280,6 +287,9 @@ body {
   border-radius: 20px;
   padding: 48px 40px;
   width: 420px;
+  max-width: 100%;
+  flex: none;
+  margin: auto;
   text-align: center;
 }
 
@@ -2490,4 +2500,79 @@ select.input {
   padding: 0 16px;
   text-align: right;
   font-size: 12px;
+}
+/* ============================
+   Backup import
+   ============================ */
+.btn-outline {
+  border: 1px solid var(--border);
+}
+
+.import-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.import-field-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: -4px;
+}
+
+.import-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  margin: -6px 0 0;
+}
+
+.import-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.import-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  text-align: right;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.import-mode:hover {
+  background: var(--bg-hover);
+}
+
+.import-mode.selected {
+  border-color: var(--accent);
+  background: var(--accent-glow);
+  color: var(--text-primary);
+}
+
+.import-mode strong {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.import-mode span {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .import-modes {
+    grid-template-columns: 1fr;
+  }
 }

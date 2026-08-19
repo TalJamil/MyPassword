@@ -96,19 +96,24 @@ async function lockVault() {
 }
 
 describe('first-run setup', () => {
-  it('creates nothing on disk until the recovery key has been handed over', async () => {
+  it('writes the vault before showing the key, so the saved PDF always matches the file', async () => {
     await createVaultThroughUi({ savePdf: false });
 
-    // The vault is intentionally still unwritten here. A user who closes the
-    // window at this screen ends up with no vault at all — rather than with a
-    // vault they can open today but could never recover.
-    expect(harness.state.disk.has('vault.json')).toBe(false);
+    // The vault is on disk by the time the key is on screen. The other order
+    // let a user save a recovery PDF for a vault that was never written — the
+    // file on disk kept its previous recovery wrapper, so the brand-new key in
+    // the user's hand opened nothing.
+    expect(harness.state.disk.has('vault.json')).toBe(true);
 
     await user.click(screen.getByRole('button', { name: /שמור את מפתח השחזור כקובץ PDF/ }));
     await screen.findByText('הקובץ נשמר', {}, waitOpts);
-    await finishRecoveryKeyStep();
 
-    expect(harness.state.disk.has('vault.json')).toBe(true);
+    // The key printed into the PDF opens what is already on disk — checked
+    // before the user ever reaches the continue button.
+    const opened = await recoverVaultWithKey(harness.state.disk.get('vault.json'), savedPdfKey());
+    expect(opened.data.entries).toEqual([]);
+
+    await finishRecoveryKeyStep();
   }, TIMEOUT);
 
   it('will not let the user continue before the key has been delivered', async () => {
@@ -295,6 +300,41 @@ describe('recovery from the PDF', () => {
     const stored = harness.state.disk.get('vault.json');
     await expect(unlockVault(stored, NEW_PASSWORD)).resolves.toBeTruthy();
     await expect(unlockVault(stored, PASSWORD)).rejects.toThrow();
+  }, TIMEOUT);
+
+  // This is the regression that sent a user round in circles: they recovered
+  // the vault, saved the freshly issued PDF, and the key inside it did not open
+  // their vault. The new key only ever existed in memory — the re-keyed vault
+  // was not written until the final button, so the file on disk still carried
+  // the *previous* recovery wrapper.
+  it('re-keys the vault on disk before issuing the new PDF, not after', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    const originalKey = savedPdfKey();
+    await lockVault();
+
+    await user.click(screen.getByRole('button', { name: 'שכחתי סיסמה' }));
+    await user.click(await screen.findByRole('button', { name: /בחר את קובץ ה-PDF/ }));
+    await screen.findByText('המפתח נקרא מהקובץ', {}, waitOpts);
+    await user.type(screen.getByPlaceholderText(/סיסמה ראשית חדשה/), NEW_PASSWORD);
+    await user.type(screen.getByPlaceholderText('אמת סיסמה חדשה'), NEW_PASSWORD);
+    await user.click(submitButton('שחזר כספת'));
+    await screen.findByText('הכספת שוחזרה!', {}, waitOpts);
+
+    // Stop here — exactly where the user who hit this bug stopped — and save
+    // the new PDF without ever pressing "continue".
+    await user.click(screen.getByRole('button', { name: /שמור את מפתח השחזור כקובץ PDF/ }));
+    await screen.findByText('הקובץ נשמר', {}, waitOpts);
+
+    const stored = harness.state.disk.get('vault.json');
+    const newKey = savedPdfKey();
+    expect(newKey).not.toBe(originalKey);
+
+    // The key in the user's hand opens the vault on disk, and the old one does
+    // not — even though the flow was abandoned before the last screen.
+    await expect(recoverVaultWithKey(stored, newKey)).resolves.toBeTruthy();
+    await expect(recoverVaultWithKey(stored, originalKey)).rejects.toThrow();
+    await expect(unlockVault(stored, NEW_PASSWORD)).resolves.toBeTruthy();
   }, TIMEOUT);
 
   it('explains a PDF with no embedded key and offers manual entry', async () => {

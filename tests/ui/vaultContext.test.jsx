@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, act, waitFor, cleanup } from '@testing-library/react';
 import { VaultProvider, useVault } from '../../src/context/VaultContext.jsx';
 import { installElectronApiMock, uninstallElectronApiMock } from './electronApiMock.js';
-import { unlockVault, createVault } from '../../src/utils/crypto.js';
+import { unlockVault, createVault, recoverVaultWithKey } from '../../src/utils/crypto.js';
 
 const PASSWORD = 'context-test-password';
 const TIMEOUT = 120_000;
@@ -22,6 +22,8 @@ function Probe() {
   return null;
 }
 
+// Returns the vault's recovery key, so tests can assert it still opens the file
+// after whatever they do next.
 async function mountUnlocked() {
   render(
     <VaultProvider>
@@ -29,9 +31,11 @@ async function mountUnlocked() {
     </VaultProvider>,
   );
   await waitFor(() => expect(api.loading).toBe(false));
-  await act(async () => { await api.setup(PASSWORD); });
+  let recoveryKey;
+  await act(async () => { recoveryKey = await api.setup(PASSWORD); });
   await act(async () => { await api.enterVault(); });
   expect(api.isUnlocked).toBe(true);
+  return recoveryKey;
 }
 
 beforeEach(() => {
@@ -253,28 +257,167 @@ describe('backup export/import', () => {
     expect(result).toEqual({ ok: false, error: 'unavailable' });
   }, TIMEOUT);
 
-  it('restoreBackup overwrites the vault, keeps the old one as a .bak, and drops to the lock screen', async () => {
+  // A vault "brought from another computer" — an independent envelope under its
+  // own password, the way a real imported backup is.
+  const OTHER_PASSWORD = 'a-different-computers-password';
+  const foreignBackup = (data) => createVault(OTHER_PASSWORD, data);
+
+  it('reads a foreign backup with its own password, without touching the open vault', async () => {
     await mountUnlocked();
     await act(async () => { await api.addEntry({ title: 'Original' }); });
-    const original = harness.state.disk.get('vault.json');
+    const before = harness.state.disk.get('vault.json');
 
-    // A vault "brought from another computer" — a completely independent
-    // envelope under its own password, the way a real imported backup would be.
-    const OTHER_PASSWORD = 'a-different-computers-password';
-    const otherVault = await createVault(OTHER_PASSWORD, { entries: [{ id: 'x', title: 'Imported' }], folders: [], customCategories: [] });
+    const other = await foreignBackup({ entries: [{ id: 'x', title: 'Imported' }], folders: [], customCategories: [] });
 
-    await act(async () => { await api.restoreBackup(otherVault.serialized); });
+    let imported;
+    await act(async () => { imported = await api.readBackup(other.serialized, OTHER_PASSWORD); });
 
-    expect(api.isUnlocked).toBe(false);
-    expect(api.isNewUser).toBe(false);
-    expect(api.entries).toEqual([]);
-    expect(harness.state.disk.get('vault.json')).toBe(otherVault.serialized);
-    expect(harness.state.disk.get('vault.json.bak')).toBe(original);
+    expect(imported.entries[0].title).toBe('Imported');
+    // Reading is inert: nothing written, nothing locked, nothing replaced.
+    expect(harness.state.disk.get('vault.json')).toBe(before);
+    expect(api.isUnlocked).toBe(true);
+    expect(api.entries.map((e) => e.title)).toEqual(['Original']);
+  }, TIMEOUT);
 
-    // The old password no longer opens what's on disk; the imported one does.
-    await expect(unlockVault(harness.state.disk.get('vault.json'), PASSWORD)).rejects.toThrow();
-    const reopened = await unlockVault(harness.state.disk.get('vault.json'), OTHER_PASSWORD);
-    expect(reopened.data.entries[0].title).toBe('Imported');
+  it('reads a foreign backup with its recovery key just as well as its password', async () => {
+    await mountUnlocked();
+    const other = await foreignBackup({ entries: [{ id: 'x', title: 'Imported' }], folders: [], customCategories: [] });
+
+    let imported;
+    await act(async () => { imported = await api.readBackup(other.serialized, other.recoveryKey); });
+    expect(imported.entries[0].title).toBe('Imported');
+  }, TIMEOUT);
+
+  it('rejects a wrong secret without disturbing the open vault', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Original' }); });
+    const before = harness.state.disk.get('vault.json');
+    const other = await foreignBackup({ entries: [], folders: [], customCategories: [] });
+
+    await act(async () => {
+      await expect(api.readBackup(other.serialized, 'not-the-password')).rejects.toThrow(/שגוי/);
+    });
+    expect(harness.state.disk.get('vault.json')).toBe(before);
+    expect(api.isUnlocked).toBe(true);
+  }, TIMEOUT);
+
+  it('merges imported data into the open vault under the open vault\'s own keys', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Original' }); });
+
+    const other = await foreignBackup({
+      entries: [{ id: 'x', title: 'Imported', password: 'p' }],
+      folders: [], customCategories: [],
+    });
+
+    let stats;
+    await act(async () => {
+      const imported = await api.readBackup(other.serialized, OTHER_PASSWORD);
+      stats = await api.importBackupData(imported, 'merge');
+    });
+
+    expect(stats).toMatchObject({ entriesAdded: 1, entriesSkipped: 0, replaced: false });
+    expect(api.entries.map((e) => e.title).sort()).toEqual(['Imported', 'Original']);
+    // The vault stays open, and the file on disk is still sealed under *this*
+    // vault's password — the imported file's password does not open it.
+    expect(api.isUnlocked).toBe(true);
+    const stored = harness.state.disk.get('vault.json');
+    await expect(unlockVault(stored, PASSWORD)).resolves.toBeTruthy();
+    await expect(unlockVault(stored, OTHER_PASSWORD)).rejects.toThrow();
+  }, TIMEOUT);
+
+  it('replaces the contents outright when asked, and still keeps the vault open', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Original' }); });
+
+    const other = await foreignBackup({
+      entries: [{ id: 'x', title: 'Imported', password: 'p' }],
+      folders: [], customCategories: [],
+    });
+
+    let stats;
+    await act(async () => {
+      const imported = await api.readBackup(other.serialized, OTHER_PASSWORD);
+      stats = await api.importBackupData(imported, 'replace');
+    });
+
+    expect(stats).toMatchObject({ entriesAdded: 1, replaced: true });
+    expect(api.entries.map((e) => e.title)).toEqual(['Imported']);
+    expect(api.isUnlocked).toBe(true);
+
+    const reopened = await unlockVault(harness.state.disk.get('vault.json'), PASSWORD);
+    expect(reopened.data.entries.map((e) => e.title)).toEqual(['Imported']);
+  }, TIMEOUT);
+
+  it('leaves the vault untouched and open when the import cannot be written', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Original', password: 'p' }); });
+    const before = harness.state.disk.get('vault.json');
+
+    const other = await foreignBackup({
+      entries: [{ id: 'x', title: 'Imported', password: 'q' }], folders: [], customCategories: [],
+    });
+
+    await act(async () => {
+      const imported = await api.readBackup(other.serialized, OTHER_PASSWORD);
+      harness.state.failWrites = true;
+      await expect(api.importBackupData(imported, 'merge')).rejects.toThrow();
+    });
+
+    // A half-applied import is the worst possible outcome: the write is what
+    // fails, so nothing may reach the screen either.
+    expect(harness.state.disk.get('vault.json')).toBe(before);
+    expect(api.entries.map((e) => e.title)).toEqual(['Original']);
+    expect(api.isUnlocked).toBe(true);
+    expect(api.saveError).toBeTruthy();
+  }, TIMEOUT);
+
+  it('does not rotate this vault\'s keys — the existing recovery PDF still works', async () => {
+    const recoveryKey = await mountUnlocked();
+    const other = await foreignBackup({
+      entries: [{ id: 'x', title: 'Imported', password: 'q' }], folders: [], customCategories: [],
+    });
+
+    for (const mode of ['merge', 'replace']) {
+      await act(async () => {
+        const imported = await api.readBackup(other.serialized, OTHER_PASSWORD);
+        await api.importBackupData(imported, mode);
+      });
+
+      // Importing changes the contents, never the envelope. A user whose
+      // recovery key stopped working after an import would have no way back in.
+      const stored = harness.state.disk.get('vault.json');
+      await expect(recoverVaultWithKey(stored, recoveryKey), `after ${mode}`).resolves.toBeTruthy();
+      await expect(unlockVault(stored, PASSWORD), `after ${mode}`).resolves.toBeTruthy();
+    }
+  }, TIMEOUT);
+
+  it('refuses to import into a locked vault', async () => {
+    await mountUnlocked();
+    const other = await foreignBackup({ entries: [], folders: [], customCategories: [] });
+    let imported;
+    await act(async () => { imported = await api.readBackup(other.serialized, OTHER_PASSWORD); });
+
+    await act(async () => { api.lock(); });
+    await act(async () => {
+      await expect(api.importBackupData(imported, 'replace')).rejects.toThrow('הכספת נעולה');
+    });
+  }, TIMEOUT);
+
+  it('is a no-op when re-importing a backup of the vault you are already in', async () => {
+    await mountUnlocked();
+    await act(async () => { await api.addEntry({ title: 'Gmail', password: 'p' }); });
+    await act(async () => { await api.addFolder('עבודה'); });
+
+    let stats;
+    await act(async () => {
+      const self = await api.readBackup(harness.state.disk.get('vault.json'), PASSWORD);
+      stats = await api.importBackupData(self, 'merge');
+    });
+
+    expect(stats).toMatchObject({ entriesAdded: 0, entriesSkipped: 1, foldersAdded: 0 });
+    expect(api.entries).toHaveLength(1);
+    expect(api.folders).toHaveLength(1);
   }, TIMEOUT);
 
   it('reports pickBackupFile as unavailable outside Electron', async () => {

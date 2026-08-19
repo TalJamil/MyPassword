@@ -348,6 +348,117 @@ function testAtomicWrites(tmpDir) {
 }
 
 // ---------------------------------------------------------------------------
+// 5. Auth screen layout at the smallest window the app allows
+//
+// jsdom has no layout engine, so no vitest can see this class of bug — and it
+// is a bug that hides in plain sight: the control is rendered, present in the
+// DOM and findable by every query, but sits outside the window with nothing to
+// scroll, so the user cannot click it. That is exactly how the import button on
+// the lock screen became unreachable.
+//
+// The recovery-key card is the tallest screen in the app and is taller than the
+// minimum window, so the rule cannot be "everything fits" — it has to be
+// "everything can be reached".
+// ---------------------------------------------------------------------------
+async function testAuthScreenLayout(tmpDir) {
+  section('Auth screen layout (real Chromium, minimum window size)');
+
+  if (!fs.existsSync(DIST_INDEX)) {
+    check('dist/index.html exists (run `npm run build:renderer` first)', false);
+    return;
+  }
+
+  const vaultFile = path.join(tmpDir, 'layout-vault.json');
+  ipcMain.handle('vault-read', async () => (fs.existsSync(vaultFile) ? fs.readFileSync(vaultFile, 'utf-8') : null));
+  ipcMain.handle('vault-write', async (_e, data) => { fs.writeFileSync(vaultFile, data, 'utf-8'); return true; });
+  ipcMain.handle('vault-exists', async () => fs.existsSync(vaultFile));
+
+  // The minWidth/minHeight main.cjs enforces: the smallest the user can make
+  // the window, and therefore the case that has to work.
+  const win = new BrowserWindow({
+    show: false,
+    width: 800,
+    height: 600,
+    webPreferences: {
+      preload: path.join(ROOT, 'electron', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      devTools: false,
+    },
+  });
+
+  // Measures one auth screen: how tall the card is, whether the area scrolls,
+  // and whether the last control can actually be brought fully into view.
+  const measure = `(() => {
+    const screen = document.querySelector('.auth-screen');
+    const card = document.querySelector('.auth-card');
+    if (!screen || !card) return { found: false };
+    const controls = [...card.querySelectorAll('button, input, a')];
+    const last = controls[controls.length - 1];
+
+    const before = screen.scrollTop;
+    screen.scrollTop = 1e6;
+    const rect = last.getBoundingClientRect();
+    const reachable = rect.top >= -1 && rect.bottom <= window.innerHeight + 1;
+    screen.scrollTop = before;
+
+    return {
+      found: true,
+      cardHeight: Math.round(card.getBoundingClientRect().height),
+      available: screen.clientHeight,
+      overflow: screen.scrollHeight > screen.clientHeight,
+      scrollable: screen.scrollHeight - screen.clientHeight,
+      lastControl: (last.textContent || last.placeholder || '').trim().slice(0, 40),
+      lastControlReachable: reachable,
+    };
+  })()`;
+
+  const setValue = `(sel, val) => {
+    const el = document.querySelector(sel);
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(el, val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }`;
+
+  await win.loadURL(pathToFileURL(DIST_INDEX).href);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+
+  const setup = await win.webContents.executeJavaScript(measure);
+  check('the setup screen is laid out', setup.found, JSON.stringify(setup));
+  check('every control on the setup screen can be reached',
+    setup.lastControlReachable, JSON.stringify(setup));
+
+  // Walk into the recovery-key card — the tallest screen there is.
+  const PASSWORD = 'layout-check-password-1';
+  await win.webContents.executeJavaScript(`(${setValue})('input[placeholder^="סיסמה ראשית ("', ${JSON.stringify(PASSWORD)})`);
+  await win.webContents.executeJavaScript(`(${setValue})('input[placeholder="אמת סיסמה ראשית"', ${JSON.stringify(PASSWORD)})`);
+  await win.webContents.executeJavaScript(
+    `[...document.querySelectorAll('form button')].find(b => b.textContent.includes('צור כספת')).click()`,
+  );
+  // Creating the vault runs two 600k-iteration derivations and then writes.
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+
+  const onKeyCard = await win.webContents.executeJavaScript(
+    `document.body.innerText.includes('שמור את מפתח השחזור')`,
+  );
+  check('the recovery-key screen is reached at the minimum window size', onKeyCard);
+
+  if (onKeyCard) {
+    const keyCard = await win.webContents.executeJavaScript(measure);
+    check('the recovery-key card is taller than the minimum window (so this check means something)',
+      keyCard.cardHeight > keyCard.available, JSON.stringify(keyCard));
+    check('an auth screen taller than the window can be scrolled',
+      keyCard.overflow && keyCard.scrollable > 0, JSON.stringify(keyCard));
+    check('the last control on the tallest auth screen can be reached',
+      keyCard.lastControlReachable, JSON.stringify(keyCard));
+  }
+
+  if (!win.isDestroyed()) win.destroy();
+  for (const channel of ['vault-read', 'vault-write', 'vault-exists']) ipcMain.removeHandler(channel);
+}
+
+// ---------------------------------------------------------------------------
 
 app.disableHardwareAcceleration();
 
@@ -368,6 +479,7 @@ app.whenReady().then(async () => {
     // Chromium's PDF viewer extension, and tearing that down interferes with the
     // next file:// navigation in the same process.
     await testPackagedRenderer(tmpDir);
+    await testAuthScreenLayout(tmpDir);
     await testHardening();
     testAtomicWrites(tmpDir);
     await testRecoveryPdf(tmpDir);

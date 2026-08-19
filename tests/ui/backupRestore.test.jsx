@@ -3,8 +3,12 @@
 // The whole point of backup export/import is moving a vault between machines
 // with no cloud sync involved, so these drive that scenario for real: create a
 // vault under one mock "disk", capture what export hands the user, then start a
-// second mock "disk" (a different machine) and import it there through every
-// screen that offers the option.
+// second mock "disk" (a different machine) and bring it in there.
+//
+// Both halves live behind the unlocked vault now. Export is only offered to
+// someone who has just proved they can open the vault, and import writes into
+// the open vault rather than swapping the file underneath it — so it asks for
+// the *file's* password, and the session survives.
 
 import React from 'react';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -72,13 +76,34 @@ function switchToANewMachine() {
   window.location.hash = '';
 }
 
+async function goToBackupPage() {
+  await user.click(screen.getByRole('button', { name: 'גיבוי ושחזור' }));
+  await screen.findByRole('heading', { name: 'גיבוי ושחזור' }, waitOpts);
+}
+
+// Picks the staged file, types the secret it was sealed with, chooses a mode
+// and runs the import.
+async function importPickedFile({ secret, mode }) {
+  await user.click(screen.getByRole('button', { name: 'בחר קובץ גיבוי' }));
+  await screen.findByText('הקובץ נבחר', {}, waitOpts);
+  await user.type(screen.getByPlaceholderText('סיסמה ראשית או מפתח שחזור'), secret);
+
+  if (mode === 'replace') {
+    await user.click(screen.getByRole('button', { name: /כספת לפי הקובץ בלבד/ }));
+    await user.click(submitButton('החלף את תוכן הכספת'));
+    await user.click(await screen.findByRole('button', { name: 'החלף' }));
+  } else {
+    await user.click(submitButton('שלב עם הכספת'));
+  }
+}
+
 describe('exporting a backup', () => {
   it('saves a copy of the vault file that opens with the same password', async () => {
     await createVaultThroughUi(PASSWORD_A);
     await addEntry('Gmail');
 
-    await user.click(screen.getByRole('button', { name: 'גיבוי ושחזור' }));
-    await user.click(await screen.findByRole('button', { name: 'ייצוא גיבוי' }));
+    await goToBackupPage();
+    await user.click(screen.getByRole('button', { name: 'ייצוא גיבוי' }));
     await screen.findByText('הגיבוי נשמר בהצלחה', {}, waitOpts);
 
     const exported = harness.state.disk.get('C:\\Users\\Test\\Documents\\MyPassword-Backup.mpbackup');
@@ -92,64 +117,100 @@ describe('exporting a backup', () => {
     await createVaultThroughUi(PASSWORD_A);
     harness.state.exportBackupResult = { ok: false, error: 'write-failed' };
 
-    await user.click(screen.getByRole('button', { name: 'גיבוי ושחזור' }));
-    await user.click(await screen.findByRole('button', { name: 'ייצוא גיבוי' }));
+    await goToBackupPage();
+    await user.click(screen.getByRole('button', { name: 'ייצוא גיבוי' }));
 
     await screen.findByText('שמירת קובץ הגיבוי נכשלה.', {}, waitOpts);
   }, TIMEOUT);
 });
 
-describe('importing a backup on a new machine', () => {
-  it('brings a vault in from the Setup screen without ever creating a new one', async () => {
+describe('neither half is offered before the vault is open', () => {
+  it('shows no import control on the login screen', async () => {
     await createVaultThroughUi(PASSWORD_A);
-    await addEntry('Gmail');
-    const backupContent = harness.state.disk.get('vault.json');
-
-    switchToANewMachine();
-    harness.state.importBackupResult = { ok: true, content: backupContent, fileName: 'from-computer-a.mpbackup' };
-
-    render(<App />);
-    await user.click(await screen.findByRole('button', { name: /יש לך כבר קובץ גיבוי/ }));
-    await screen.findByText(/לייבא את הקובץ/, {}, waitOpts);
-    await user.click(screen.getByRole('button', { name: 'ייבא' }));
-
-    await screen.findByText('הזן את הסיסמה הראשית שלך', {}, waitOpts);
-    await user.type(screen.getByPlaceholderText('סיסמה ראשית'), PASSWORD_A);
-    await user.click(submitButton('פתח כספת'));
-
-    await screen.findByRole('heading', { name: 'Gmail' }, waitOpts);
-  }, TIMEOUT);
-});
-
-describe('importing a backup over an existing vault', () => {
-  it('replaces the current vault, keeps the old one as a .bak, and opens under the imported password', async () => {
-    await createVaultThroughUi(PASSWORD_A);
-    await addEntry('Gmail');
-    const backupContent = harness.state.disk.get('vault.json');
-
-    switchToANewMachine();
-
-    // This machine already has its own, different vault.
-    await createVaultThroughUi(PASSWORD_B);
-    await addEntry('Local Bank');
-    const localVault = harness.state.disk.get('vault.json');
     await user.click(screen.getByRole('button', { name: /נעל כספת/ }));
     await screen.findByText('הזן את הסיסמה הראשית שלך', {}, waitOpts);
 
+    expect(screen.queryByRole('button', { name: /ייבוא|ייבא|גיבוי/ })).toBeNull();
+  }, TIMEOUT);
+
+  it('shows no import control on the first-run setup screen', async () => {
+    render(<App />);
+    await screen.findByText('צור סיסמה ראשית לכספת שלך', {}, waitOpts);
+
+    expect(screen.queryByRole('button', { name: /ייבוא|ייבא|גיבוי/ })).toBeNull();
+  }, TIMEOUT);
+});
+
+describe('bringing a vault in from another machine', () => {
+  it('replaces the local contents with the file, keeping this vault open under its own password', async () => {
+    await createVaultThroughUi(PASSWORD_A);
+    await addEntry('Gmail');
+    const backupContent = harness.state.disk.get('vault.json');
+
+    switchToANewMachine();
+
+    // This machine has its own vault, with its own password.
+    await createVaultThroughUi(PASSWORD_B);
+    await addEntry('Local Bank');
+
     harness.state.importBackupResult = { ok: true, content: backupContent, fileName: 'from-computer-a.mpbackup' };
-    await user.click(screen.getByRole('button', { name: 'ייבוא כספת ממחשב אחר' }));
-    await screen.findByText(/יחליף את כל הנתונים הנוכחיים/, {}, waitOpts);
-    await user.click(screen.getByRole('button', { name: 'ייבא' }));
+    await goToBackupPage();
+    await importPickedFile({ secret: PASSWORD_A, mode: 'replace' });
 
-    await screen.findByText('הזן את הסיסמה הראשית שלך', {}, waitOpts);
-    expect(harness.state.disk.get('vault.json')).toBe(backupContent);
-    expect(harness.state.disk.get('vault.json.bak')).toBe(localVault);
+    await screen.findByText('תוכן הכספת הוחלף', {}, waitOpts);
 
-    await user.type(screen.getByPlaceholderText('סיסמה ראשית'), PASSWORD_A);
-    await user.click(submitButton('פתח כספת'));
-
+    // Still inside the vault — importing no longer logs anyone out.
+    await user.click(screen.getByRole('button', { name: 'חזרה' }));
     await screen.findByRole('heading', { name: 'Gmail' }, waitOpts);
     expect(screen.queryByRole('heading', { name: 'Local Bank' })).toBeNull();
+
+    // The file on disk is sealed under *this* machine's password, not the
+    // imported file's — only the contents crossed over.
+    const stored = harness.state.disk.get('vault.json');
+    await expect(unlockVault(stored, PASSWORD_B)).resolves.toBeTruthy();
+    await expect(unlockVault(stored, PASSWORD_A)).rejects.toThrow();
+  }, TIMEOUT);
+
+  it('merges the file into what is already here, keeping both sides', async () => {
+    await createVaultThroughUi(PASSWORD_A);
+    await addEntry('Gmail');
+    const backupContent = harness.state.disk.get('vault.json');
+
+    switchToANewMachine();
+    await createVaultThroughUi(PASSWORD_B);
+    await addEntry('Local Bank');
+
+    harness.state.importBackupResult = { ok: true, content: backupContent, fileName: 'from-computer-a.mpbackup' };
+    await goToBackupPage();
+    await importPickedFile({ secret: PASSWORD_A, mode: 'merge' });
+
+    await screen.findByText('הייבוא הושלם', {}, waitOpts);
+
+    await user.click(screen.getByRole('button', { name: 'חזרה' }));
+    await screen.findByRole('heading', { name: 'Gmail' }, waitOpts);
+    expect(screen.getByRole('heading', { name: 'Local Bank' })).toBeTruthy();
+  }, TIMEOUT);
+
+  it('reports a wrong password for the file and leaves the vault untouched', async () => {
+    await createVaultThroughUi(PASSWORD_A);
+    await addEntry('Gmail');
+    const backupContent = harness.state.disk.get('vault.json');
+
+    switchToANewMachine();
+    await createVaultThroughUi(PASSWORD_B);
+    await addEntry('Local Bank');
+    const before = harness.state.disk.get('vault.json');
+
+    harness.state.importBackupResult = { ok: true, content: backupContent, fileName: 'from-computer-a.mpbackup' };
+    await goToBackupPage();
+    // PASSWORD_B opens this machine's vault but not the imported file.
+    await importPickedFile({ secret: PASSWORD_B, mode: 'merge' });
+
+    await screen.findByText(/הסיסמה או מפתח השחזור של קובץ הגיבוי שגויים/, {}, waitOpts);
+    expect(harness.state.disk.get('vault.json')).toBe(before);
+
+    await user.click(screen.getByRole('button', { name: 'חזרה' }));
+    await screen.findByRole('heading', { name: 'Local Bank' }, waitOpts);
   }, TIMEOUT);
 });
 
@@ -159,11 +220,10 @@ describe('canceling and invalid files', () => {
     await addEntry('Gmail');
     const before = harness.state.disk.get('vault.json');
 
-    await user.click(screen.getByRole('button', { name: 'גיבוי ושחזור' }));
-    await user.click(await screen.findByRole('button', { name: 'בחר קובץ גיבוי לייבוא' }));
+    await goToBackupPage();
+    await user.click(screen.getByRole('button', { name: 'בחר קובץ גיבוי' }));
 
-    // No confirm dialog (its title renders as a heading) and nothing on disk changed.
-    expect(screen.queryByRole('heading', { name: 'ייבוא גיבוי' })).toBeNull();
+    expect(screen.queryByText('הקובץ נבחר')).toBeNull();
     expect(harness.state.disk.get('vault.json')).toBe(before);
   }, TIMEOUT);
 
@@ -171,8 +231,8 @@ describe('canceling and invalid files', () => {
     await createVaultThroughUi(PASSWORD_A);
     harness.state.importBackupResult = { ok: false, error: 'invalid-file' };
 
-    await user.click(screen.getByRole('button', { name: 'גיבוי ושחזור' }));
-    await user.click(await screen.findByRole('button', { name: 'בחר קובץ גיבוי לייבוא' }));
+    await goToBackupPage();
+    await user.click(screen.getByRole('button', { name: 'בחר קובץ גיבוי' }));
 
     await screen.findByText(/אינו קובץ גיבוי תקין/, {}, waitOpts);
     // The vault must stay open — an invalid file must not lock the user out.

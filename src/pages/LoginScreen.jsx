@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useVault } from '../context/VaultContext';
-import ImportBackupButton from '../components/ImportBackupButton';
 import { Shield, Eye, EyeOff } from 'lucide-react';
 
 export default function LoginScreen({ onRecovery }) {
@@ -62,12 +61,6 @@ export default function LoginScreen({ onRecovery }) {
             שכחתי סיסמה
           </button>
         </form>
-
-        <ImportBackupButton
-          label="ייבוא כספת ממחשב אחר"
-          warnOverwrite
-          className="btn btn-ghost btn-full mt-8"
-        />
       </div>
     </div>
   );

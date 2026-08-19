@@ -5,7 +5,9 @@ import {
   recoverVaultWithKey,
   saveVaultData,
   rewrapVault,
+  isValidRecoveryKey,
 } from '../utils/crypto';
+import { mergeVaultData, replaceVaultData, normalizeVaultData } from '../utils/mergeVault';
 
 const VaultContext = createContext(null);
 
@@ -45,16 +47,7 @@ const SAVE_FAILED_MESSAGE = 'שמירת הכספת לדיסק נכשלה — ה�
 
 const EMPTY_VAULT = { entries: [], folders: [], customCategories: [] };
 
-function normalizeLoadedData(data) {
-  if (Array.isArray(data)) {
-    return { entries: data, folders: [], customCategories: [] };
-  }
-  return {
-    entries: data?.entries || [],
-    folders: data?.folders || [],
-    customCategories: data?.customCategories || [],
-  };
-}
+const normalizeLoadedData = normalizeVaultData;
 
 export function VaultProvider({ children }) {
   const [entries, setEntries] = useState([]);
@@ -170,10 +163,9 @@ export function VaultProvider({ children }) {
     return run;
   }, [applyData]);
 
-  // Creates the vault in memory only and hands back the recovery key. Nothing
-  // is written until `enterVault()`, so a user who abandons the flow at the
-  // recovery-key step is not left with a vault on disk whose recovery key they
-  // never saved.
+  // Creates the vault in memory and hands back the recovery key. The caller is
+  // expected to call `commitPendingVault()` before showing that key to the user
+  // — see the comment there for why the order matters.
   const setup = useCallback(async (password) => {
     const initialData = {
       entries: [],
@@ -191,15 +183,41 @@ export function VaultProvider({ children }) {
     return created.recoveryKey;
   }, []);
 
-  // Commits whatever `setup()` or `recoverVault()` prepared and opens the vault.
-  // Deliberately re-uses the DEK already in memory instead of unlocking again
-  // from disk, which would mean a second ~600k-iteration derivation for no gain.
-  const enterVault = useCallback(async () => {
+  // Writes whatever `setup()` or `recoverVault()` prepared to disk, without
+  // opening it yet.
+  //
+  // This has to happen *before* the matching recovery key is handed to the user,
+  // and that ordering is the whole point of the function. When the write came
+  // last instead, a user could save their recovery-key PDF and then never reach
+  // the final button — the app closed, the write failed silently — and be left
+  // holding a PDF for a key that exists nowhere: the vault on disk still carried
+  // its previous recovery wrapper, so the brand-new key opened nothing. The
+  // reverse ordering has no equivalent failure: the user has just typed the
+  // master password themselves, so a vault written a few seconds before its PDF
+  // is saved is always still reachable.
+  const commitPendingVault = useCallback(async () => {
     const pending = pendingSession.current;
     if (!pending) throw new Error('אין כספת ממתינה');
-    if (pending.serialized) {
+    if (pending.committed) return;
+    try {
       await storage.write(pending.serialized, { purgeBackup: true });
+    } catch {
+      // Whatever the filesystem said (EACCES, ENOSPC) is not something to put
+      // in front of the user, and the caller must not treat this as success:
+      // failing here is precisely what has to stop a recovery key from being
+      // handed out for a vault that is not on disk.
+      throw new Error(SAVE_FAILED_MESSAGE);
     }
+    pending.committed = true;
+  }, []);
+
+  // Opens whatever `setup()` or `recoverVault()` prepared, committing it first
+  // if the caller has not already. Deliberately re-uses the DEK already in
+  // memory instead of unlocking again from disk, which would mean a second
+  // ~600k-iteration derivation for no gain.
+  const enterVault = useCallback(async () => {
+    await commitPendingVault();
+    const pending = pendingSession.current;
     dekRef.current = pending.dek;
     wrapsRef.current = pending.wraps;
     pendingSession.current = null;
@@ -207,7 +225,7 @@ export function VaultProvider({ children }) {
     setIsNewUser(false);
     setIsUnlocked(true);
     setError('');
-  }, [applyData]);
+  }, [applyData, commitPendingVault]);
 
   const unlock = useCallback(async (password) => {
     try {
@@ -282,28 +300,64 @@ export function VaultProvider({ children }) {
   // happens here — the file is already a self-contained encrypted envelope
   // (master + recovery wraps travel with the data), so the copy alone is
   // enough to move a vault to another machine.
+  //
+  // Export and import are both reachable only from inside an unlocked vault.
+  // Offering them on the lock screen meant anyone at the machine could hand the
+  // app a file and overwrite the vault without ever proving they could open
+  // either one.
   const exportBackup = useCallback(async () => {
     if (!window.electronAPI?.exportBackup) return { ok: false, error: 'unavailable' };
     return window.electronAPI.exportBackup();
   }, []);
 
-  // Lets the user pick a backup file and reads it back, without touching disk.
-  // The caller confirms with the user before actually committing it with
-  // restoreBackup() below.
+  // Lets the user pick a backup file and reads its bytes back, without touching
+  // disk or the open vault. It is still encrypted at this point — `readBackup()`
+  // below is what opens it.
   const pickBackupFile = useCallback(async () => {
     if (!window.electronAPI?.importBackup) return { ok: false, error: 'unavailable' };
     return window.electronAPI.importBackup();
   }, []);
 
-  // Overwrites the vault on disk with an already-picked backup and drops back
-  // to the lock screen. The imported file carries its own master/recovery
-  // wraps and DEK — nothing currently in memory can open it, so the only sane
-  // next step is to unlock it fresh like any other vault.
-  const restoreBackup = useCallback(async (content) => {
-    await storage.write(content);
-    clearSession();
-    setIsNewUser(false);
-  }, [clearSession]);
+  // Decrypts a picked backup file, without touching the open vault or the disk.
+  //
+  // A backup is a whole encrypted envelope with its own DEK — the key material
+  // in memory cannot open it — so importing its *contents* means unwrapping it
+  // with the secret it was sealed under. That is usually the master password the
+  // file was exported with, which on a backup from another machine is not the
+  // password of the vault the user is currently sitting in. A recovery key works
+  // just as well, so one field accepts either.
+  const readBackup = useCallback(async (content, secret) => {
+    const attempts = isValidRecoveryKey(secret)
+      // A 24-character string from the recovery alphabet is a recovery key far
+      // more often than it is a master password, and trying the wrong one first
+      // costs a full ~600k-iteration derivation.
+      ? [() => recoverVaultWithKey(content, secret), () => unlockVault(content, secret)]
+      : [() => unlockVault(content, secret)];
+
+    for (const attempt of attempts) {
+      try {
+        const result = await attempt();
+        return normalizeLoadedData(result.data);
+      } catch {
+        // Fall through to the next secret interpretation.
+      }
+    }
+    throw new Error('הסיסמה או מפתח השחזור של קובץ הגיבוי שגויים');
+  }, []);
+
+  // Writes decrypted backup contents into the vault that is already open,
+  // re-encrypted under its existing DEK and wrappers. Because nothing about the
+  // envelope changes, the session stays open and the user's own master password
+  // and recovery key keep working — importing no longer logs anyone out.
+  const importBackupData = useCallback((imported, mode) => {
+    const apply = mode === 'replace' ? replaceVaultData : mergeVaultData;
+    let stats = null;
+    return mutate((current) => {
+      const result = mode === 'replace' ? apply(imported) : apply(current, imported);
+      stats = result.stats;
+      return result.data;
+    }).then(() => stats);
+  }, [mutate]);
 
   // Change master password (from within an unlocked vault).
   const changeMasterPassword = useCallback(async (currentPassword, newPassword) => {
@@ -414,6 +468,7 @@ export function VaultProvider({ children }) {
         migrationRecoveryKey,
         acknowledgeMigration,
         setup,
+        commitPendingVault,
         enterVault,
         unlock,
         recoverVault,
@@ -421,7 +476,8 @@ export function VaultProvider({ children }) {
         changeMasterPassword,
         exportBackup,
         pickBackupFile,
-        restoreBackup,
+        readBackup,
+        importBackupData,
         toggleFavorite,
         addFolder,
         updateFolder,
