@@ -3,7 +3,8 @@ import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useVault } from '../context/VaultContext';
 import { useTheme } from '../context/ThemeContext';
 import ConfirmDialog from './ConfirmDialog';
-import { KeyRound, Plus, Shuffle, Lock, FolderOpen, FolderPlus, Trash2, Pencil, Sun, Moon, X, Check, ImagePlus, Shield, Star, ShieldCheck } from 'lucide-react';
+import { pickImageDataUrl, IMAGE_PICKER_ERRORS } from '../utils/imagePicker';
+import { KeyRound, Plus, Shuffle, Lock, FolderPlus, Trash2, Pencil, Sun, Moon, X, Check, ImagePlus, Shield, Star, ShieldCheck } from 'lucide-react';
 
 const FOLDER_ICONS = [
   '📁', '🔑', '🌐', '💳', '🏦', '📧', '🎮',
@@ -41,34 +42,16 @@ export default function Sidebar() {
   const [dropTargetFolder, setDropTargetFolder] = useState(null);
   const [draggedFolderId, setDraggedFolderId] = useState(null);
   const [folderDragOverId, setFolderDragOverId] = useState(null);
+  const [iconError, setIconError] = useState('');
 
   const handlePickImage = async (target) => {
-    const pickFn = window.electronAPI?.pickImage;
-    if (!pickFn) {
-      // Fallback for browser dev: use file input
-      return new Promise((resolve) => {
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = 'image/*';
-        input.onchange = (e) => {
-          const file = e.target.files[0];
-          if (!file) return resolve(null);
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.readAsDataURL(file);
-        };
-        input.click();
-      }).then((dataUrl) => {
-        if (dataUrl) {
-          if (target === 'new') { setNewFolderIcon(dataUrl); setShowNewIconPicker(false); }
-          else { setEditIcon(dataUrl); setShowEditIconPicker(false); }
-        }
-      });
-    }
-    const dataUrl = await pickFn();
-    if (dataUrl) {
-      if (target === 'new') { setNewFolderIcon(dataUrl); setShowNewIconPicker(false); }
-      else { setEditIcon(dataUrl); setShowEditIconPicker(false); }
+    setIconError('');
+    const result = await pickImageDataUrl();
+    if (result.dataUrl) {
+      if (target === 'new') { setNewFolderIcon(result.dataUrl); setShowNewIconPicker(false); }
+      else { setEditIcon(result.dataUrl); setShowEditIconPicker(false); }
+    } else if (result.error) {
+      setIconError(IMAGE_PICKER_ERRORS[result.error] ?? IMAGE_PICKER_ERRORS['read-failed']);
     }
   };
 
@@ -357,6 +340,8 @@ export default function Sidebar() {
             )}
           </div>
         ))}
+
+        {iconError && <p className="error-text sidebar-error">{iconError}</p>}
 
         <div className="sidebar-divider" />
 

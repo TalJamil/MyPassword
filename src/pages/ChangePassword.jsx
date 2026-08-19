@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useVault } from '../context/VaultContext';
-import { getPasswordStrength } from '../utils/passwordGenerator';
-import { ArrowRight, Eye, EyeOff, Shield, Copy, Check } from 'lucide-react';
+import { getPasswordStrength, MIN_LENGTH } from '../utils/passwordGenerator';
+import RecoveryKeyCard from '../components/RecoveryKeyCard';
+import { ArrowRight, Eye, EyeOff, Shield } from 'lucide-react';
 
 export default function ChangePassword() {
   const navigate = useNavigate();
@@ -14,58 +15,39 @@ export default function ChangePassword() {
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [newRecoveryKey, setNewRecoveryKey] = useState(null);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const strength = getPasswordStrength(newPassword);
-  const canSubmit = currentPassword && newPassword.length >= 8 && newPassword === confirmPassword && !saving;
+  const canSubmit =
+    currentPassword && newPassword.length >= MIN_LENGTH && newPassword === confirmPassword && !saving;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      setError('הסיסמאות אינן תואמות');
-      return;
-    }
+    if (!canSubmit) return;
     setSaving(true);
     setError('');
     try {
-      const recKey = await changeMasterPassword(currentPassword, newPassword);
-      setNewRecoveryKey(recKey);
+      setNewRecoveryKey(await changeMasterPassword(currentPassword, newPassword));
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'שינוי הסיסמה נכשל');
+    } finally {
       setSaving(false);
     }
   };
 
-  const handleCopyKey = () => {
-    navigator.clipboard.writeText(newRecoveryKey);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
+  // The password is already changed at this point; this step only delivers the
+  // new recovery key, so the vault stays open either way.
   if (newRecoveryKey) {
     return (
-      <div className="add-page page-enter">
-        <div className="page-header">
-          <Shield size={28} className="icon-success" />
-          <h1>הסיסמה שונתה בהצלחה!</h1>
-        </div>
-        <div className="entry-form">
-          <p className="change-pw-description">
-            מפתח שחזור חדש נוצר. שמור אותו במקום בטוח — הוא הדרך היחידה לשחזר את הכספת אם תשכח את הסיסמה.
-          </p>
-          <div className="recovery-key-box">
-            <span className="recovery-key-text">{newRecoveryKey}</span>
-            <button className="btn btn-primary copy-key-btn" onClick={handleCopyKey}>
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-              {copied ? 'הועתק!' : 'העתק מפתח'}
-            </button>
-          </div>
-          <button className="btn btn-primary btn-full mt-24" onClick={() => navigate('/')}>
-            חזרה לכספת
-          </button>
-        </div>
+      <div className="add-page page-enter change-pw-done">
+        <RecoveryKeyCard
+          recoveryKey={newRecoveryKey}
+          title="הסיסמה שונתה בהצלחה!"
+          description="נוצר מפתח שחזור חדש, וקובץ ה-PDF הקודם אינו בתוקף יותר. שמור את החדש — זו הדרך היחידה לשחזר את הכספת אם תשכח את הסיסמה."
+          doneLabel="חזרה לכספת"
+          onDone={() => navigate('/')}
+        />
       </div>
     );
   }
@@ -92,7 +74,12 @@ export default function ChangePassword() {
               className="input"
               required
             />
-            <button type="button" className="input-icon-btn" onClick={() => setShowCurrent(!showCurrent)}>
+            <button
+              type="button"
+              className="input-icon-btn"
+              onClick={() => setShowCurrent(!showCurrent)}
+              aria-label={showCurrent ? 'הסתר סיסמה' : 'הצג סיסמה'}
+            >
               {showCurrent ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
@@ -105,21 +92,24 @@ export default function ChangePassword() {
               type={showNew ? 'text' : 'password'}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="לפחות 8 תווים"
+              placeholder={`לפחות ${MIN_LENGTH} תווים`}
               className="input"
               required
-              minLength={8}
+              minLength={MIN_LENGTH}
             />
-            <button type="button" className="input-icon-btn" onClick={() => setShowNew(!showNew)}>
+            <button
+              type="button"
+              className="input-icon-btn"
+              onClick={() => setShowNew(!showNew)}
+              aria-label={showNew ? 'הסתר סיסמה' : 'הצג סיסמה'}
+            >
               {showNew ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
           {newPassword && (
             <div className="strength-bar" style={{ '--strength-width': `${(strength.score / 6) * 100}%`, '--strength-color': strength.color }}>
               <div className="strength-fill" />
-              <span className="strength-label">
-                {strength.label}
-              </span>
+              <span className="strength-label">{strength.label}</span>
             </div>
           )}
         </div>
@@ -142,6 +132,10 @@ export default function ChangePassword() {
         </div>
 
         {error && <p className="error-text">{error}</p>}
+
+        <p className="change-pw-description">
+          שינוי הסיסמה מנפיק גם מפתח שחזור חדש בקובץ PDF. הקובץ הקודם יפסיק לעבוד.
+        </p>
 
         <button type="submit" className="btn btn-primary btn-full" disabled={!canSubmit}>
           <Shield size={18} />

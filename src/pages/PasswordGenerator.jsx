@@ -1,5 +1,6 @@
-import React, { useState, useCallback } from 'react';
-import { generatePassword, getPasswordStrength } from '../utils/passwordGenerator';
+import React, { useState, useCallback, useEffect } from 'react';
+import { generatePassword, getPasswordStrength, MIN_LENGTH, MAX_LENGTH } from '../utils/passwordGenerator';
+import { copyToClipboard as copyWithAutoClear } from '../utils/clipboard';
 import { Copy, RefreshCw } from 'lucide-react';
 
 export default function PasswordGenerator() {
@@ -18,9 +19,14 @@ export default function PasswordGenerator() {
     setCopied(false);
   }, [options]);
 
+  // Open with a usable password already on screen rather than a placeholder.
+  useEffect(() => {
+    setPassword(generatePassword({ length: 16 }));
+  }, []);
+
   const copyToClipboard = async () => {
     if (!password) return;
-    await navigator.clipboard.writeText(password);
+    await copyWithAutoClear(password);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -48,7 +54,7 @@ export default function PasswordGenerator() {
           <div className="strength-bar large" style={{ '--strength-width': `${(strength.score / 6) * 100}%`, '--strength-color': strength.color }}>
             <div className="strength-fill" />
             <span className="strength-label">
-              {strength.label}
+              {strength.label} · {strength.bits} ביט
             </span>
           </div>
         )}
@@ -58,8 +64,8 @@ export default function PasswordGenerator() {
             <label>אורך: {options.length}</label>
             <input
               type="range"
-              min="8"
-              max="64"
+              min={MIN_LENGTH}
+              max={MAX_LENGTH}
               value={options.length}
               onChange={(e) => setOptions((prev) => ({ ...prev, length: +e.target.value }))}
               className="range-input"

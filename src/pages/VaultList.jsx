@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { useVault } from '../context/VaultContext';
+import { useVault, DEFAULT_CATEGORIES } from '../context/VaultContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog';
+import { copyToClipboard as copyWithAutoClear } from '../utils/clipboard';
+import { safeExternalUrl } from '../utils/url';
 import {
   Search,
   Eye,
@@ -24,21 +26,7 @@ import {
   Check,
   AlertTriangle,
   Key,
-  GripVertical,
 } from 'lucide-react';
-
-const BASE_CATEGORIES = {
-  all: 'הכל',
-};
-
-const DEFAULT_CATEGORIES = [
-  { key: 'website', label: 'אתרים' },
-  { key: 'app', label: 'אפליקציות' },
-  { key: 'email', label: 'אימייל' },
-  { key: 'finance', label: 'פיננסי' },
-  { key: 'api', label: 'API' },
-  { key: 'other', label: 'אחר' },
-];
 
 const CATEGORY_ICONS = {
   website: <Globe size={20} />,
@@ -101,7 +89,7 @@ export default function VaultList() {
   };
 
   const copyToClipboard = async (text, id) => {
-    await navigator.clipboard.writeText(text);
+    await copyWithAutoClear(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
@@ -434,9 +422,9 @@ export default function VaultList() {
                   </div>
                 )}
 
-                {entry.url && (
+                {safeExternalUrl(entry.url) && (
                   <a
-                    href={entry.url.startsWith('http') ? entry.url : `https://${entry.url}`}
+                    href={safeExternalUrl(entry.url)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="vault-link"

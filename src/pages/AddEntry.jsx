@@ -1,17 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useVault } from '../context/VaultContext';
+import { useVault, DEFAULT_CATEGORIES } from '../context/VaultContext';
 import { generatePassword, getPasswordStrength } from '../utils/passwordGenerator';
-import { Save, Shuffle, Eye, EyeOff, ArrowRight, ImagePlus, X, Plus, Key, Copy } from 'lucide-react';
+import { pickImageDataUrl, IMAGE_PICKER_ERRORS } from '../utils/imagePicker';
+import { Save, Shuffle, Eye, EyeOff, ArrowRight, ImagePlus, X, Plus } from 'lucide-react';
 
-const CATEGORIES = [
-  { value: 'website', label: 'אתר' },
-  { value: 'app', label: 'אפליקציה' },
-  { value: 'email', label: 'אימייל' },
-  { value: 'finance', label: 'פיננסי' },
-  { value: 'api', label: 'API' },
-  { value: 'other', label: 'אחר (מותאם אישית)' },
-];
+// Sentinel for "define a new category inline". It is not a stored category key,
+// so it can never collide with one coming from the vault.
+const NEW_CATEGORY = '__new__';
 
 const OPTIONAL_FIELDS = [
   { key: 'icon', label: 'תמונה' },
@@ -38,6 +34,12 @@ export default function AddEntry() {
   const { entries, folders, customCategories, addEntry, updateEntry, addCustomCategory } = useVault();
   const isEdit = Boolean(id);
 
+  // The default categories are seeded into the vault at setup, so they arrive
+  // here through `customCategories` already. Listing a hardcoded copy alongside
+  // them (as this form used to) rendered every default category twice, with
+  // duplicate React keys and two identical-looking options per category.
+  const categoryOptions = customCategories.length > 0 ? customCategories : DEFAULT_CATEGORIES;
+
   const [form, setForm] = useState({
     title: '',
     username: '',
@@ -54,11 +56,19 @@ export default function AddEntry() {
   const [visibleFields, setVisibleFields] = useState(new Set());
   const [showFieldPicker, setShowFieldPicker] = useState(false);
   const [visibleCustomPasswords, setVisibleCustomPasswords] = useState({});
+  const [iconError, setIconError] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const hydratedFor = useRef(null);
 
+  // Hydrates the form from the stored entry exactly once per id. It must not
+  // re-run whenever `entries` changes identity — that would overwrite whatever
+  // the user has typed with the saved values again.
   useEffect(() => {
-    if (isEdit) {
+    if (isEdit && hydratedFor.current !== id) {
       const entry = entries.find((e) => e.id === id);
       if (entry) {
+        hydratedFor.current = id;
         setForm({
           title: entry.title || '',
           username: entry.username || '',
@@ -95,33 +105,22 @@ export default function AddEntry() {
   };
 
   const handlePickIcon = async () => {
-    const pickFn = window.electronAPI?.pickImage;
-    if (!pickFn) {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = 'image/*';
-      input.onchange = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => setForm((prev) => ({ ...prev, icon: reader.result }));
-        reader.readAsDataURL(file);
-      };
-      input.click();
-      return;
-    }
-    const dataUrl = await pickFn();
-    if (dataUrl) {
-      setForm((prev) => ({ ...prev, icon: dataUrl }));
+    setIconError('');
+    const result = await pickImageDataUrl();
+    if (result.dataUrl) {
+      setForm((prev) => ({ ...prev, icon: result.dataUrl }));
+    } else if (result.error) {
+      setIconError(IMAGE_PICKER_ERRORS[result.error] ?? IMAGE_PICKER_ERRORS['read-failed']);
     }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
     let finalForm = { ...form };
-    if (visibleFields.has('category') && form.category === 'other' && customCategoryName.trim()) {
-      const key = await addCustomCategory(customCategoryName);
-      finalForm.category = key;
+    if (visibleFields.has('category') && form.category === NEW_CATEGORY) {
+      if (!customCategoryName.trim()) return;
+      finalForm.category = await addCustomCategory(customCategoryName);
     }
     // Clear values of hidden fields
     if (!visibleFields.has('username')) finalForm.username = '';
@@ -133,10 +132,21 @@ export default function AddEntry() {
     if (!visibleFields.has('icon')) finalForm.icon = null;
     if (!visibleFields.has('customFields')) finalForm.customFields = [];
 
-    if (isEdit) {
-      await updateEntry(id, finalForm);
-    } else {
-      await addEntry(finalForm);
+    setSaving(true);
+    setSubmitError('');
+    try {
+      if (isEdit) {
+        await updateEntry(id, finalForm);
+      } else {
+        await addEntry(finalForm);
+      }
+    } catch {
+      // The vault write failed, so nothing was stored. Staying on the form with
+      // the values intact lets the user retry instead of navigating away
+      // believing the entry was saved.
+      setSubmitError('שמירת הכספת נכשלה. הפריט לא נשמר — נסה שוב.');
+      setSaving(false);
+      return;
     }
     const backFolder = finalForm.folderId || folderFromUrl;
     navigate(backFolder ? `/?folder=${backFolder}` : '/');
@@ -209,6 +219,7 @@ export default function AddEntry() {
                 </button>
               )}
             </div>
+            {iconError && <p className="error-text error-text-right">{iconError}</p>}
           </div>
         )}
 
@@ -221,18 +232,14 @@ export default function AddEntry() {
               </button>
             </div>
             <select name="category" value={form.category} onChange={(e) => { handleChange(e); setCustomCategoryName(''); }} className="input">
-              {CATEGORIES.map((cat) => (
-                <option key={cat.value} value={cat.value}>
-                  {cat.label}
-                </option>
-              ))}
-              {customCategories.map((cat) => (
+              {categoryOptions.map((cat) => (
                 <option key={cat.key} value={cat.key}>
                   {cat.label}
                 </option>
               ))}
+              <option value={NEW_CATEGORY}>+ קטגוריה חדשה...</option>
             </select>
-            {form.category === 'other' && (
+            {form.category === NEW_CATEGORY && (
               <input
                 type="text"
                 value={customCategoryName}
@@ -470,9 +477,11 @@ export default function AddEntry() {
           </div>
         )}
 
-        <button type="submit" className="btn btn-primary btn-full">
+        {submitError && <p className="error-text">{submitError}</p>}
+
+        <button type="submit" className="btn btn-primary btn-full" disabled={saving}>
           <Save size={18} />
-          {isEdit ? 'שמור שינויים' : 'הוסף לכספת'}
+          {saving ? 'שומר...' : isEdit ? 'שמור שינויים' : 'הוסף לכספת'}
         </button>
       </form>
     </div>

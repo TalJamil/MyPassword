@@ -1,13 +1,20 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// The renderer only ever sees these functions — never `ipcRenderer` itself, and
+// never a channel name it can choose. Each one maps to a single fixed channel.
 contextBridge.exposeInMainWorld('electronAPI', {
-  // Vault operations
+  // Vault storage
   readVault: () => ipcRenderer.invoke('vault-read'),
-  writeVault: (data) => ipcRenderer.invoke('vault-write', data),
+  writeVault: (data, options) => ipcRenderer.invoke('vault-write', data, options),
   vaultExists: () => ipcRenderer.invoke('vault-exists'),
 
   // Image picker
   pickImage: () => ipcRenderer.invoke('pick-image'),
+
+  // Recovery-key PDF
+  saveRecoveryPdf: (recoveryKey) => ipcRenderer.invoke('recovery-pdf-save', recoveryKey),
+  loadRecoveryPdf: () => ipcRenderer.invoke('recovery-pdf-load'),
+  revealInFolder: (filePath) => ipcRenderer.invoke('reveal-in-folder', filePath),
 
   // Window controls
   minimize: () => ipcRenderer.send('window-minimize'),

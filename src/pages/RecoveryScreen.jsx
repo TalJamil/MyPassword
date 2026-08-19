@@ -1,87 +1,77 @@
 import React, { useState } from 'react';
 import { useVault } from '../context/VaultContext';
-import { Shield, Eye, EyeOff, ArrowRight, Copy, Check } from 'lucide-react';
-import { getPasswordStrength } from '../utils/passwordGenerator';
+import { Shield, Eye, EyeOff, ArrowRight, FileUp, FileCheck2, Keyboard } from 'lucide-react';
+import { getPasswordStrength, MIN_LENGTH } from '../utils/passwordGenerator';
+import { isValidRecoveryKey, formatRecoveryKey } from '../utils/crypto';
+import RecoveryKeyCard from '../components/RecoveryKeyCard';
+
+const LOAD_ERRORS = {
+  'not-a-pdf': 'הקובץ שנבחר אינו קובץ PDF.',
+  'no-key-in-pdf': 'לא נמצא מפתח שחזור בקובץ. אם זהו עותק מודפס וסרוק, הקלד את המפתח ידנית.',
+  'read-failed': 'קריאת הקובץ נכשלה. בדוק שהקובץ קיים ונסה שוב.',
+  unavailable: 'טעינת PDF זמינה רק באפליקציית המחשב. הקלד את המפתח ידנית.',
+};
 
 export default function RecoveryScreen({ onBack }) {
-  const [step, setStep] = useState(1);
-  const [recoveryInput, setRecoveryInput] = useState('');
+  const [recoveryKey, setRecoveryKey] = useState('');
+  const [keySource, setKeySource] = useState(null); // 'pdf' | 'manual'
+  const [pdfName, setPdfName] = useState('');
+  const [manualEntry, setManualEntry] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [newRecoveryKey, setNewRecoveryKey] = useState(null);
-  const [copied, setCopied] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [shaking, setShaking] = useState(false);
-  const { recoverVault, unlock, error } = useVault();
+  const { recoverVault, enterVault, error } = useVault();
 
   const strength = getPasswordStrength(newPassword);
-  const isValidPassword = newPassword.length >= 8 && newPassword === confirm;
+  const isValidPassword = newPassword.length >= MIN_LENGTH && newPassword === confirm;
+  const keyReady = isValidRecoveryKey(recoveryKey);
 
-  const handleRecover = async (e) => {
-    e.preventDefault();
-    if (!isValidPassword) return;
-    try {
-      const newKey = await recoverVault(recoveryInput.trim(), newPassword);
-      setNewRecoveryKey(newKey);
-      setStep(3);
-    } catch {
-      setShaking(true);
-      setTimeout(() => setShaking(false), 500);
+  const handleLoadPdf = async () => {
+    setLoadError('');
+    const load = window.electronAPI?.loadRecoveryPdf;
+    if (!load) {
+      setLoadError(LOAD_ERRORS.unavailable);
+      setManualEntry(true);
+      return;
+    }
+    const result = await load();
+    if (result?.ok) {
+      setRecoveryKey(result.recoveryKey);
+      setKeySource('pdf');
+      setPdfName(result.fileName || '');
+    } else if (!result?.canceled) {
+      setLoadError(LOAD_ERRORS[result?.error] ?? LOAD_ERRORS['read-failed']);
     }
   };
 
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(newRecoveryKey);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleRecover = async (e) => {
+    e.preventDefault();
+    if (!isValidPassword || !keyReady || restoring) return;
+    setRestoring(true);
+    try {
+      setNewRecoveryKey(await recoverVault(recoveryKey, newPassword));
+    } catch {
+      setShaking(true);
+      setTimeout(() => setShaking(false), 500);
+    } finally {
+      setRestoring(false);
+    }
   };
 
-  const handleContinue = async () => {
-    await unlock(newPassword);
-  };
-
-  // Step 3: Show new recovery key
+  // Step 3: the vault is recovered and re-wrapped — hand over the new key.
   if (newRecoveryKey) {
     return (
       <div className="auth-screen">
-        <div className="auth-card auth-card-wide">
-          <div className="auth-icon">
-            <Shield size={56} />
-          </div>
-          <h1>הכספת שוחזרה!</h1>
-          <p className="auth-subtitle">
-            הסיסמה הראשית שונתה בהצלחה. מפתח שחזור חדש נוצר.
-            <br />
-            <strong className="text-danger">שמור אותו במקום בטוח!</strong>
-          </p>
-
-          <div className="recovery-key-box">
-            <code className="recovery-key-text" dir="ltr">{newRecoveryKey}</code>
-            <button className="btn btn-ghost" onClick={handleCopy}>
-              {copied ? <Check size={18} /> : <Copy size={18} />}
-              {copied ? 'הועתק!' : 'העתק'}
-            </button>
-          </div>
-
-          <label className="confirm-checkbox">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(e) => setConfirmed(e.target.checked)}
-              className="checkbox"
-            />
-            <span>שמרתי את מפתח השחזור החדש במקום בטוח</span>
-          </label>
-
-          <button
-            className="btn btn-primary btn-full"
-            disabled={!confirmed}
-            onClick={handleContinue}
-          >
-            המשך לכספת
-          </button>
-        </div>
+        <RecoveryKeyCard
+          recoveryKey={newRecoveryKey}
+          title="הכספת שוחזרה!"
+          description="הסיסמה הראשית שונתה בהצלחה, ונוצר מפתח שחזור חדש. קובץ ה-PDF הקודם כבר אינו בתוקף — שמור את החדש במקומו."
+          onDone={enterVault}
+        />
       </div>
     );
   }
@@ -94,39 +84,73 @@ export default function RecoveryScreen({ onBack }) {
         </div>
         <h1>שחזור כספת</h1>
 
-        {step === 1 && (
+        {!keyReady ? (
           <>
-            <p className="auth-subtitle">הזן את מפתח השחזור שקיבלת בהרשמה</p>
-            <div className="input-group">
-              <input
-                type="text"
-                value={recoveryInput}
-                onChange={(e) => setRecoveryInput(e.target.value.toUpperCase())}
-                placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
-                autoFocus
-                className="input recovery-key-input"
-              />
-            </div>
-            {error && <p className="error-text">{error}</p>}
-            <button
-              className="btn btn-primary btn-full"
-              disabled={recoveryInput.replace(/-/g, '').length < 24}
-              onClick={() => setStep(2)}
-            >
-              המשך
-            </button>
-          </>
-        )}
+            <p className="auth-subtitle">
+              שחזר את הכספת עם קובץ ה-PDF שקיבלת בהרשמה. אין צורך להקליד דבר — המפתח נקרא מתוך הקובץ.
+            </p>
 
-        {step === 2 && (
+            <button className="btn btn-primary btn-full btn-lg" onClick={handleLoadPdf}>
+              <FileUp size={20} />
+              בחר את קובץ ה-PDF
+            </button>
+
+            {loadError && <p className="error-text">{loadError}</p>}
+
+            {manualEntry ? (
+              <div className="recovery-manual-entry">
+                <label className="recovery-manual-label">
+                  <Keyboard size={15} />
+                  הקלד את המפתח המודפס בקובץ
+                </label>
+                <input
+                  type="text"
+                  value={recoveryKey}
+                  onChange={(e) => setRecoveryKey(formatRecoveryKey(e.target.value))}
+                  placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                  autoFocus
+                  dir="ltr"
+                  className="input recovery-key-input"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                {recoveryKey && !keyReady && (
+                  <p className="auth-hint">המפתח מכיל 24 תווים. עד כה הוזנו {recoveryKey.replace(/-/g, '').length}.</p>
+                )}
+              </div>
+            ) : (
+              <button className="btn btn-ghost btn-full mt-8" onClick={() => setManualEntry(true)}>
+                <Keyboard size={16} />
+                אין לי את הקובץ — אקליד את המפתח
+              </button>
+            )}
+          </>
+        ) : (
           <form onSubmit={handleRecover}>
+            <div className="pdf-saved-box pdf-saved-box-compact">
+              <FileCheck2 size={20} className="icon-success" />
+              <div className="pdf-saved-text">
+                <strong>{keySource === 'pdf' ? 'המפתח נקרא מהקובץ' : 'המפתח הוזן'}</strong>
+                {keySource === 'pdf' && pdfName && (
+                  <span className="pdf-saved-path" dir="ltr">{pdfName}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-ghost-sm"
+                onClick={() => { setRecoveryKey(''); setKeySource(null); setPdfName(''); }}
+              >
+                שנה
+              </button>
+            </div>
+
             <p className="auth-subtitle">בחר סיסמה ראשית חדשה</p>
             <div className="input-group">
               <input
                 type={showPassword ? 'text' : 'password'}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="סיסמה ראשית חדשה (לפחות 8 תווים)"
+                placeholder={`סיסמה ראשית חדשה (לפחות ${MIN_LENGTH} תווים)`}
                 autoFocus
                 className="input"
               />
@@ -134,6 +158,7 @@ export default function RecoveryScreen({ onBack }) {
                 type="button"
                 className="input-icon-btn"
                 onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? 'הסתר סיסמה' : 'הצג סיסמה'}
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
@@ -142,9 +167,7 @@ export default function RecoveryScreen({ onBack }) {
             {newPassword && (
               <div className="strength-bar" style={{ '--strength-width': `${(strength.score / 6) * 100}%`, '--strength-color': strength.color }}>
                 <div className="strength-fill" />
-                <span className="strength-label">
-                  {strength.label}
-                </span>
+                <span className="strength-label">{strength.label}</span>
               </div>
             )}
 
@@ -161,11 +184,10 @@ export default function RecoveryScreen({ onBack }) {
             {confirm && newPassword !== confirm && (
               <p className="error-text">הסיסמאות לא תואמות</p>
             )}
-
             {error && <p className="error-text">{error}</p>}
 
-            <button type="submit" className="btn btn-primary btn-full" disabled={!isValidPassword}>
-              שחזר כספת
+            <button type="submit" className="btn btn-primary btn-full" disabled={!isValidPassword || restoring}>
+              {restoring ? 'משחזר את הכספת...' : 'שחזר כספת'}
             </button>
           </form>
         )}

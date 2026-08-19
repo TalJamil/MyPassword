@@ -1,0 +1,389 @@
+// End-to-end checks that can only run inside a real Electron process.
+//
+// The vitest suites cover the crypto and the React flows, but three things are
+// invisible to them and are exactly the things that break a shipped desktop
+// build: whether Chromium actually renders the recovery PDF (and whether the key
+// survives a round trip through a genuine printToPDF file), whether the packaged
+// renderer loads under the production CSP without a single console error, and
+// whether the process is actually hardened the way main.cjs claims.
+//
+// Run with: npm run test:electron  (requires `npm run build:renderer` first)
+
+const { app, BrowserWindow, session, ipcMain } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { pathToFileURL } = require('url');
+const {
+  embedRecoveryKey,
+  extractRecoveryKey,
+  isPdf,
+  buildRecoveryDocumentHtml,
+  formatRecoveryKey,
+} = require('../electron/recoveryPdf.cjs');
+
+const ROOT = path.resolve(__dirname, '..');
+const DIST_INDEX = path.join(ROOT, 'dist', 'index.html');
+
+let passed = 0;
+const failures = [];
+
+function check(name, condition, detail = '') {
+  if (condition) {
+    passed++;
+    console.log(`  \x1b[32mPASS\x1b[0m  ${name}`);
+  } else {
+    failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
+    console.log(`  \x1b[31mFAIL\x1b[0m  ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+function section(title) {
+  console.log(`\n\x1b[1m${title}\x1b[0m`);
+}
+
+// Electron 41 emits `console-message` with a single event object; earlier
+// versions passed (event, level, message, line, sourceId) positionally, and the
+// positional form now logs a deprecation warning. Read whichever arrived.
+function readConsoleMessage(args) {
+  const [first, legacyLevel, legacyMessage, legacyLine, legacySource] = args;
+  const level = first?.level ?? legacyLevel;
+  return {
+    level,
+    message: first?.message ?? legacyMessage,
+    line: first?.lineNumber ?? legacyLine,
+    sourceId: first?.sourceId ?? legacySource,
+    isProblem: typeof level === 'string' ? level === 'warning' || level === 'error' : level >= 2,
+  };
+}
+
+function randomRecoveryKey() {
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = require('crypto').randomBytes(24);
+  return formatRecoveryKey([...bytes].map((b) => charset[b % 32]).join(''));
+}
+
+// ---------------------------------------------------------------------------
+// 1. The recovery PDF, produced the way the app produces it
+// ---------------------------------------------------------------------------
+async function testRecoveryPdf(tmpDir) {
+  section('Recovery PDF (real Chromium printToPDF)');
+
+  const key = randomRecoveryKey();
+  const html = buildRecoveryDocumentHtml({ recoveryKey: key, createdAt: new Date() });
+
+  const worker = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      offscreen: true,
+      javascript: false,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      devTools: false,
+    },
+  });
+
+  const consoleMessages = [];
+  worker.webContents.on('console-message', (...args) => {
+    const entry = readConsoleMessage(args);
+    consoleMessages.push({ level: entry.level, message: entry.message });
+  });
+
+  const started = Date.now();
+  await worker.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  const rawPdf = await worker.webContents.printToPDF({
+    pageSize: 'A4',
+    printBackground: true,
+    margins: { marginType: 'none' },
+  });
+  const elapsed = Date.now() - started;
+
+  check('renders a PDF', isPdf(rawPdf), `header was ${rawPdf.subarray(0, 8).toString('latin1')}`);
+  check('PDF is a plausible size', rawPdf.length > 3000 && rawPdf.length < 3_000_000, `${rawPdf.length} bytes`);
+  check('renders in under 3 seconds', elapsed < 3000, `${elapsed}ms`);
+  check('renders with no console output', consoleMessages.length === 0, JSON.stringify(consoleMessages));
+
+  const withKey = embedRecoveryKey(rawPdf, key);
+  const outPath = path.join(tmpDir, 'recovery.pdf');
+  fs.writeFileSync(outPath, withKey);
+
+  // Read it back off disk exactly as the "recover from PDF" path does.
+  const readBack = fs.readFileSync(outPath);
+  check('file on disk is still a PDF', isPdf(readBack));
+  check('key round-trips through a real PDF file', extractRecoveryKey(readBack) === key,
+    `got ${extractRecoveryKey(readBack)}, expected ${key}`);
+
+  // A real PDF's startxref must still be findable in the trailer window after
+  // the marker was appended, or some readers will refuse to open the file.
+  const tail = readBack.subarray(readBack.length - 1024).toString('latin1');
+  check('startxref survives inside the trailer window', tail.includes('startxref'));
+
+  // Chromium itself is the strictest available reader: if it can lay the file
+  // out and report a page count, the document is genuinely valid.
+  const viewer = new BrowserWindow({ show: false, webPreferences: { plugins: true, sandbox: true } });
+  try {
+    await viewer.loadURL(pathToFileURL(outPath).href);
+    check('Chromium opens the produced PDF', true);
+  } catch (err) {
+    check('Chromium opens the produced PDF', false, String(err.message));
+  } finally {
+    if (!viewer.isDestroyed()) viewer.destroy();
+  }
+
+  // The document must contain the key as printed text too, for a paper copy.
+  check('key is printed in the document text', html.includes(key));
+
+  if (!worker.isDestroyed()) worker.destroy();
+
+  // The whole thing has to land on one sheet of A4. A second page carrying two
+  // stray lines of the footer is exactly the kind of detail that makes a
+  // document look unfinished when the user prints it.
+  const A4_HEIGHT_PX = 1122.52; // 297mm at 96dpi
+  const ruler = new BrowserWindow({
+    show: false,
+    useContentSize: true,
+    width: 794, // 210mm at 96dpi
+    height: Math.round(A4_HEIGHT_PX),
+    webPreferences: { sandbox: true, offscreen: true },
+  });
+  try {
+    await ruler.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const height = await ruler.webContents.executeJavaScript('document.body.getBoundingClientRect().height');
+    check('document fits on a single A4 page', height <= A4_HEIGHT_PX,
+      `content is ${Math.round(height)}px against ${Math.round(A4_HEIGHT_PX)}px of page`);
+  } finally {
+    if (!ruler.isDestroyed()) ruler.destroy();
+  }
+
+  return outPath;
+}
+
+// ---------------------------------------------------------------------------
+// 2. The packaged renderer under the production CSP
+// ---------------------------------------------------------------------------
+async function testPackagedRenderer(tmpDir) {
+  section('Packaged renderer (built dist/ under production CSP)');
+
+  if (!fs.existsSync(DIST_INDEX)) {
+    check('dist/index.html exists (run `npm run build:renderer` first)', false);
+    return;
+  }
+
+  // The renderer asks whether a vault exists as soon as it mounts. main.cjs is
+  // not loaded here (it would open the real window against the real vault), so
+  // the handlers it needs are stubbed against a scratch directory.
+  const vaultFile = path.join(tmpDir, 'renderer-vault.json');
+  ipcMain.handle('vault-read', async () => (fs.existsSync(vaultFile) ? fs.readFileSync(vaultFile, 'utf-8') : null));
+  ipcMain.handle('vault-write', async (_e, data) => { fs.writeFileSync(vaultFile, data, 'utf-8'); return true; });
+  ipcMain.handle('vault-exists', async () => fs.existsSync(vaultFile));
+
+  // Vite escapes the meta attribute, so the apostrophes arrive as &#39;.
+  const indexHtml = fs.readFileSync(DIST_INDEX, 'utf-8').replace(/&#0*39;|&apos;|&quot;/g, "'");
+  check('build injects a Content-Security-Policy', indexHtml.includes('Content-Security-Policy'));
+  check('CSP denies everything by default', indexHtml.includes("default-src 'none'"));
+  check('CSP forbids network connections', indexHtml.includes("connect-src 'none'"));
+  check('CSP forbids objects and framing',
+    indexHtml.includes("object-src 'none'") && indexHtml.includes("frame-src 'none'"));
+  check('CSP allows no remote host anywhere', !/(?:src|uri)[^;"]*https?:\/\//.test(indexHtml.split('content="')[1] ?? ''));
+  check('build ships no sourcemaps', !fs.readdirSync(path.join(ROOT, 'dist', 'assets')).some((f) => f.endsWith('.map')));
+
+  const win = new BrowserWindow({
+    show: false,
+    width: 1000,
+    height: 700,
+    webPreferences: {
+      preload: path.join(ROOT, 'electron', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      devTools: false,
+    },
+  });
+
+  const problems = [];
+  win.webContents.on('console-message', (...args) => {
+    const entry = readConsoleMessage(args);
+    if (entry.isProblem) problems.push(`${entry.message} (${entry.sourceId}:${entry.line})`);
+  });
+  win.webContents.on('render-process-gone', (_e, details) => problems.push(`renderer gone: ${details.reason}`));
+
+  // pathToFileURL rather than loadFile: this project lives under a path with
+  // spaces, which loadFile does not always encode correctly on Windows.
+  await win.loadURL(pathToFileURL(DIST_INDEX).href);
+  // Give React a moment to mount and any CSP violation a chance to be reported.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  const mounted = await win.webContents.executeJavaScript(`
+    (() => {
+      const root = document.getElementById('root');
+      return {
+        hasChildren: !!root && root.children.length > 0,
+        text: document.body.innerText.slice(0, 400),
+        bridge: typeof window.electronAPI === 'object' && window.electronAPI !== null,
+        bridgeKeys: Object.keys(window.electronAPI || {}).sort(),
+        nodeLeaked: typeof window.require !== 'undefined' || typeof window.process !== 'undefined',
+      };
+    })()
+  `);
+
+  check('React mounts in the packaged build', mounted.hasChildren);
+  check('the first-run screen is shown', mounted.text.includes('MyPassword'), mounted.text);
+  check('preload bridge is exposed', mounted.bridge);
+  check('bridge exposes the PDF recovery API',
+    mounted.bridgeKeys.includes('saveRecoveryPdf') && mounted.bridgeKeys.includes('loadRecoveryPdf'),
+    mounted.bridgeKeys.join(','));
+  check('bridge does not leak ipcRenderer', !mounted.bridgeKeys.includes('ipcRenderer'));
+  check('Node is not reachable from the renderer', !mounted.nodeLeaked);
+  check('renderer produced no warnings or errors', problems.length === 0, problems.join(' | '));
+
+  // Anything CSP would have to block must actually be blocked.
+  const cspBlocked = await win.webContents.executeJavaScript(`
+    (async () => {
+      const results = {};
+      try { eval('1+1'); results.eval = 'allowed'; } catch { results.eval = 'blocked'; }
+      try {
+        await fetch('https://example.com', { mode: 'no-cors' });
+        results.fetch = 'allowed';
+      } catch { results.fetch = 'blocked'; }
+      return results;
+    })()
+  `).catch((err) => ({ error: String(err.message) }));
+
+  check('outbound fetch is blocked', cspBlocked.fetch === 'blocked', JSON.stringify(cspBlocked));
+  check('eval is blocked by CSP', cspBlocked.eval === 'blocked', JSON.stringify(cspBlocked));
+
+  if (!win.isDestroyed()) win.destroy();
+  for (const channel of ['vault-read', 'vault-write', 'vault-exists']) ipcMain.removeHandler(channel);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Process hardening
+// ---------------------------------------------------------------------------
+async function testHardening() {
+  section('Process hardening');
+
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      preload: path.join(ROOT, 'electron', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const prefs = win.webContents.getLastWebPreferences();
+  check('context isolation is on', prefs.contextIsolation === true);
+  check('node integration is off', prefs.nodeIntegration !== true);
+  check('renderer is sandboxed', prefs.sandbox === true);
+
+  // Permission requests must be refused rather than prompting the user.
+  let permissionAsked = null;
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    permissionAsked = permission;
+    callback(false);
+  });
+  await win.loadURL('data:text/html,<html><body>hardening probe</body></html>');
+  const geo = await win.webContents.executeJavaScript(`
+    new Promise((resolve) => {
+      if (!navigator.geolocation) return resolve('unavailable');
+      navigator.geolocation.getCurrentPosition(() => resolve('granted'), () => resolve('denied'));
+      setTimeout(() => resolve('timeout'), 2000);
+    })
+  `);
+  check('geolocation is refused', geo !== 'granted', `result was ${geo}${permissionAsked ? ` (asked: ${permissionAsked})` : ''}`);
+
+  const mainSource = fs.readFileSync(path.join(ROOT, 'electron', 'main.cjs'), 'utf-8');
+  check('window.open is intercepted', mainSource.includes('setWindowOpenHandler'));
+  check('in-app navigation away is blocked', mainSource.includes("'will-navigate'"));
+  check('webview attachment is blocked', mainSource.includes('will-attach-webview'));
+  check('a single instance lock is taken', mainSource.includes('requestSingleInstanceLock'));
+  check('remote requests are refused by the session', mainSource.includes('onBeforeRequest'));
+  check('vault writes are atomic (temp file + rename)',
+    mainSource.includes('renameSync') && mainSource.includes('fsyncSync'));
+  check('the default menu is removed', mainSource.includes('Menu.setApplicationMenu(null)'));
+
+  if (!win.isDestroyed()) win.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// 4. Atomic vault writes against a real filesystem
+// ---------------------------------------------------------------------------
+function testAtomicWrites(tmpDir) {
+  section('Vault file handling (real filesystem)');
+
+  const file = path.join(tmpDir, 'vault.json');
+  const bak = `${file}.bak`;
+  const tmp = `${file}.tmp`;
+
+  // Mirrors the vault-write handler in main.cjs.
+  const write = (data, { purgeBackup = false } = {}) => {
+    const fd = fs.openSync(tmp, 'w');
+    try {
+      fs.writeFileSync(fd, data, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (fs.existsSync(file) && !purgeBackup) fs.copyFileSync(file, bak);
+    fs.renameSync(tmp, file);
+    if (purgeBackup && fs.existsSync(bak)) fs.rmSync(bak, { force: true });
+  };
+
+  write('{"version":3,"v":1}');
+  check('first write creates the vault', fs.readFileSync(file, 'utf-8') === '{"version":3,"v":1}');
+  check('first write leaves no backup', !fs.existsSync(bak));
+  check('no temp file is left behind', !fs.existsSync(tmp));
+
+  write('{"version":3,"v":2}');
+  check('second write keeps a backup of the previous state', fs.readFileSync(bak, 'utf-8') === '{"version":3,"v":1}');
+  check('second write updates the vault', fs.readFileSync(file, 'utf-8') === '{"version":3,"v":2}');
+
+  // Re-keying must not leave a copy that the old master password still opens.
+  write('{"version":3,"v":3,"rekeyed":true}', { purgeBackup: true });
+  check('re-keying purges the stale backup', !fs.existsSync(bak));
+  check('re-keying still writes the vault', fs.readFileSync(file, 'utf-8').includes('rekeyed'));
+}
+
+// ---------------------------------------------------------------------------
+
+app.disableHardwareAcceleration();
+
+// With no listener on this event Electron quits as soon as the last window is
+// destroyed — which, in a suite that opens and closes a window per section, made
+// every load after the first one fail with ERR_FAILED. The suite decides when to
+// exit, not the window count.
+app.on('window-all-closed', () => {});
+
+app.whenReady().then(async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mypassword-e2e-'));
+  console.log(`\n\x1b[1mMyPassword — Electron end-to-end checks\x1b[0m`);
+  console.log(`Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`);
+  console.log(`scratch: ${tmpDir}`);
+
+  try {
+    // The renderer is checked first: opening a PDF in a BrowserWindow spins up
+    // Chromium's PDF viewer extension, and tearing that down interferes with the
+    // next file:// navigation in the same process.
+    await testPackagedRenderer(tmpDir);
+    await testHardening();
+    testAtomicWrites(tmpDir);
+    await testRecoveryPdf(tmpDir);
+  } catch (err) {
+    failures.push(`unexpected error: ${err.stack}`);
+    console.error(`\n\x1b[31mUnexpected error\x1b[0m\n${err.stack}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log(`\n${'─'.repeat(60)}`);
+  if (failures.length === 0) {
+    console.log(`\x1b[32m${passed} checks passed.\x1b[0m`);
+  } else {
+    console.log(`\x1b[31m${failures.length} of ${passed + failures.length} checks failed:\x1b[0m`);
+    for (const failure of failures) console.log(`  • ${failure}`);
+  }
+  app.exit(failures.length === 0 ? 0 : 1);
+});

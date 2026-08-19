@@ -1,11 +1,19 @@
 const path = require('path');
 const { rcedit } = require('rcedit');
+const { version } = require('../package.json');
 
+// electron-builder is configured with `signAndEditExecutable: false` (no code
+// signing certificate), which also skips its own resource editing — so the icon
+// and version metadata are stamped onto MyPassword.exe here instead.
+//
+// The version is read from package.json rather than written out again, so the
+// version shown in the exe's Properties dialog cannot drift away from the real
+// one, which is what happened while it was hardcoded.
 module.exports = async function (context) {
   const exePath = path.join(context.appOutDir, 'MyPassword.exe');
   const icoPath = path.resolve(__dirname, '..', 'electron', 'icon.ico');
 
-  console.log('  • applying custom icon to', exePath);
+  console.log(`  • stamping icon and version ${version} onto`, exePath);
 
   await rcedit(exePath, {
     icon: icoPath,
@@ -15,10 +23,11 @@ module.exports = async function (context) {
       CompanyName: 'MyPassword',
       InternalName: 'MyPassword',
       OriginalFilename: 'MyPassword.exe',
+      LegalCopyright: `© ${new Date().getFullYear()} MyPassword`,
     },
-    'product-version': '1.1.0',
-    'file-version': '1.1.0',
+    'product-version': version,
+    'file-version': version,
   });
 
-  console.log('  • custom icon applied successfully');
+  console.log('  • icon and version applied successfully');
 };

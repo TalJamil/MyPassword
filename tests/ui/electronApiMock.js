@@ -1,0 +1,77 @@
+// A stand-in for the preload bridge, backed by an in-memory "disk".
+//
+// It mirrors the real IPC contract exactly — including the atomic-write and
+// backup-purge semantics the main process implements — so the tests exercise the
+// same code paths the packaged app takes, and the PDF round-trip goes through
+// the actual marker embed/extract functions from electron/recoveryPdf.cjs.
+
+import { createRequire } from 'node:module';
+import { vi } from 'vitest';
+
+const require = createRequire(import.meta.url);
+export const recoveryPdf = require('../../electron/recoveryPdf.cjs');
+
+export function installElectronApiMock({ failWrites = false } = {}) {
+  const disk = new Map();
+  const state = {
+    disk,
+    savePdfResult: null,   // set to override what the save dialog "returns"
+    loadPdfResult: null,
+    pickImageResult: null,
+    failWrites,
+    writes: 0,
+  };
+
+  const api = {
+    readVault: vi.fn(async () => disk.get('vault.json') ?? null),
+
+    writeVault: vi.fn(async (data, options = {}) => {
+      if (state.failWrites) throw new Error('EACCES: simulated disk failure');
+      if (typeof data !== 'string' || data.length === 0) throw new Error('vault-write: expected a non-empty string');
+      state.writes++;
+      const existing = disk.get('vault.json');
+      if (existing !== undefined && !options.purgeBackup) {
+        disk.set('vault.json.bak', existing);
+      }
+      disk.set('vault.json', data);
+      if (options.purgeBackup) disk.delete('vault.json.bak');
+      return true;
+    }),
+
+    vaultExists: vi.fn(async () => disk.has('vault.json')),
+
+    pickImage: vi.fn(async () => state.pickImageResult),
+
+    // Writes a real PDF (a minimal one) carrying a real embedded marker, so the
+    // save/load pair is verified end to end rather than mocked away.
+    saveRecoveryPdf: vi.fn(async (recoveryKey) => {
+      if (state.savePdfResult) return state.savePdfResult;
+      if (!recoveryPdf.isValidRecoveryKey(recoveryKey)) return { ok: false, error: 'invalid-key' };
+      const base = Buffer.from('%PDF-1.7\n1 0 obj\n<< >>\nendobj\nstartxref\n9\n%%EOF\n', 'latin1');
+      const filePath = `C:\\Users\\Test\\Documents\\MyPassword-Recovery-Key.pdf`;
+      disk.set(filePath, recoveryPdf.embedRecoveryKey(base, recoveryKey));
+      return { ok: true, filePath };
+    }),
+
+    loadRecoveryPdf: vi.fn(async () => {
+      if (state.loadPdfResult) return state.loadPdfResult;
+      const entry = [...disk.entries()].find(([name]) => name.endsWith('.pdf'));
+      if (!entry) return { ok: false, canceled: true };
+      const key = recoveryPdf.extractRecoveryKey(entry[1]);
+      if (!key) return { ok: false, error: 'no-key-in-pdf' };
+      return { ok: true, recoveryKey: key, fileName: entry[0].split(/[\\/]/).pop() };
+    }),
+
+    revealInFolder: vi.fn(async () => true),
+    minimize: vi.fn(),
+    maximize: vi.fn(),
+    close: vi.fn(),
+  };
+
+  window.electronAPI = api;
+  return { api, state };
+}
+
+export function uninstallElectronApiMock() {
+  delete window.electronAPI;
+}

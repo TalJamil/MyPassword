@@ -1,78 +1,46 @@
 import React, { useState } from 'react';
 import { useVault } from '../context/VaultContext';
-import { Shield, Eye, EyeOff, Copy, Check } from 'lucide-react';
-import { getPasswordStrength } from '../utils/passwordGenerator';
+import { Shield, Eye, EyeOff } from 'lucide-react';
+import { getPasswordStrength, MIN_LENGTH } from '../utils/passwordGenerator';
+import RecoveryKeyCard from '../components/RecoveryKeyCard';
 
 export default function SetupScreen() {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [generatedKey, setGeneratedKey] = useState(null);
-  const [copied, setCopied] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
-  const { setup, unlock } = useVault();
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState('');
+  const { setup, enterVault } = useVault();
 
   const strength = getPasswordStrength(password);
-  const isValid = password.length >= 8 && password === confirm;
+  const isValid = password.length >= MIN_LENGTH && password === confirm;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isValid) {
-      const recKey = await setup(password);
-      setGeneratedKey(recKey);
+    if (!isValid || creating) return;
+    setCreating(true);
+    setError('');
+    try {
+      // Deriving the wrapping keys takes ~1s by design, so the button has to
+      // show that something is happening rather than appear to do nothing.
+      setGeneratedKey(await setup(password));
+    } catch (err) {
+      setError(err.message || 'יצירת הכספת נכשלה');
+    } finally {
+      setCreating(false);
     }
-  };
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(generatedKey);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleContinue = async () => {
-    await unlock(password);
   };
 
   if (generatedKey) {
     return (
       <div className="auth-screen">
-        <div className="auth-card auth-card-wide">
-          <div className="auth-icon">
-            <Shield size={56} />
-          </div>
-          <h1>שמור את מפתח השחזור</h1>
-          <p className="auth-subtitle">
-            זהו מפתח השחזור היחיד שלך. אם תשכח את הסיסמה הראשית, תוכל להשתמש בו כדי לשחזר את הכספת.
-            <br />
-            <strong className="text-danger">שמור אותו במקום בטוח — לא תוכל לראות אותו שוב!</strong>
-          </p>
-
-          <div className="recovery-key-box">
-            <code className="recovery-key-text" dir="ltr">{generatedKey}</code>
-            <button className="btn btn-ghost" onClick={handleCopy}>
-              {copied ? <Check size={18} /> : <Copy size={18} />}
-              {copied ? 'הועתק!' : 'העתק'}
-            </button>
-          </div>
-
-          <label className="confirm-checkbox">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(e) => setConfirmed(e.target.checked)}
-              className="checkbox"
-            />
-            <span>שמרתי את מפתח השחזור במקום בטוח</span>
-          </label>
-
-          <button
-            className="btn btn-primary btn-full"
-            disabled={!confirmed}
-            onClick={handleContinue}
-          >
-            המשך לכספת
-          </button>
-        </div>
+        <RecoveryKeyCard
+          recoveryKey={generatedKey}
+          title="שמור את מפתח השחזור"
+          description="זהו המפתח היחיד שיאפשר לפתוח את הכספת אם תשכח את הסיסמה הראשית. שמור אותו כקובץ PDF — באותו קובץ תוכל לשחזר את הכספת בלחיצה אחת, בלי להקליד כלום."
+          onDone={enterVault}
+        />
       </div>
     );
   }
@@ -92,7 +60,7 @@ export default function SetupScreen() {
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="סיסמה ראשית (לפחות 8 תווים)"
+              placeholder={`סיסמה ראשית (לפחות ${MIN_LENGTH} תווים)`}
               autoFocus
               className="input"
             />
@@ -100,6 +68,7 @@ export default function SetupScreen() {
               type="button"
               className="input-icon-btn"
               onClick={() => setShowPassword(!showPassword)}
+              aria-label={showPassword ? 'הסתר סיסמה' : 'הצג סיסמה'}
             >
               {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
@@ -108,9 +77,7 @@ export default function SetupScreen() {
           {password && (
             <div className="strength-bar" style={{ '--strength-width': `${(strength.score / 6) * 100}%`, '--strength-color': strength.color }}>
               <div className="strength-fill" />
-              <span className="strength-label">
-                {strength.label}
-              </span>
+              <span className="strength-label">{strength.label}</span>
             </div>
           )}
 
@@ -127,11 +94,16 @@ export default function SetupScreen() {
           {confirm && password !== confirm && (
             <p className="error-text">הסיסמאות לא תואמות</p>
           )}
+          {error && <p className="error-text">{error}</p>}
 
-          <button type="submit" className="btn btn-primary btn-full" disabled={!isValid}>
-            צור כספת
+          <button type="submit" className="btn btn-primary btn-full" disabled={!isValid || creating}>
+            {creating ? 'מצפין את הכספת...' : 'צור כספת'}
           </button>
         </form>
+
+        <p className="auth-hint">
+          הסיסמה הראשית לא נשמרת בשום מקום ולא ניתנת לאיפוס. בשלב הבא תקבל קובץ PDF עם מפתח שחזור.
+        </p>
       </div>
     </div>
   );

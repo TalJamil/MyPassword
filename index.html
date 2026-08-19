@@ -3,6 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      A strict Content-Security-Policy is injected here at build time by the
+      `strictCsp` plugin in vite.config.js. It is not written inline because the
+      Vite dev server needs to load its HMR client over http/ws, which the
+      production policy forbids by design.
+    -->
     <title>MyPassword</title>
   </head>
   <body>
