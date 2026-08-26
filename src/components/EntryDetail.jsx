@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X, Copy, Check, Eye, EyeOff, Pencil, Trash2, Star, ExternalLink, Download,
   Paperclip, FileText, FileType2, Image as ImageIcon, File, History, ChevronDown, ChevronUp,
-  Folder,
+  Folder, AlertTriangle,
 } from 'lucide-react';
 import { copyToClipboard as copyWithAutoClear } from '../utils/clipboard';
+import { useToast } from '../context/ToastContext';
 import { safeExternalUrl } from '../utils/url';
 import { toFieldList, fieldLabel, isSecretKind } from '../utils/entryFields';
 import {
@@ -45,10 +46,14 @@ export default function EntryDetail({
   onToggleFavorite,
 }) {
   const [revealed, setRevealed] = useState({});
-  const [copiedId, setCopiedId] = useState(null);
+  // `ok` is not decoration. Copying can fail for real, and the previous version
+  // of this screen announced "copied" without ever checking — which is how a
+  // clipboard that was refused every single write went unnoticed.
+  const [copyState, setCopyState] = useState({ id: null, ok: true });
   const [previewId, setPreviewId] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
   const [attachmentError, setAttachmentError] = useState('');
+  const showToast = useToast();
 
   useEffect(() => {
     if (locked) return undefined;
@@ -59,17 +64,25 @@ export default function EntryDetail({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, locked]);
 
+  // Rebuilt only when the entry itself changes. The ids inside key the reveal
+  // and copy state, so recomputing this on every render is how that state used
+  // to get lost between the click and the re-render it caused.
+  const fields = useMemo(() => toFieldList(entry), [entry]);
+
   if (!entry) return null;
 
-  const fields = toFieldList(entry);
   const attachments = entry.attachments ?? [];
   const link = safeExternalUrl(entry.url);
 
-  const copy = async (text, key) => {
+  const copy = async (text, key, label) => {
     if (!text) return;
-    await copyWithAutoClear(text);
-    setCopiedId(key);
-    setTimeout(() => setCopiedId(null), 2000);
+    const ok = await copyWithAutoClear(text);
+    setCopyState({ id: key, ok });
+    showToast(
+      ok ? `${label} הועתק בהצלחה` : `העתקת ${label} נכשלה`,
+      ok ? 'success' : 'error',
+    );
+    setTimeout(() => setCopyState((prev) => (prev.id === key ? { id: null, ok: true } : prev)), 2000);
   };
 
   const saveAttachment = async (attachment) => {
@@ -83,6 +96,8 @@ export default function EntryDetail({
     const secret = isSecretKind(field.kind);
     const shown = Boolean(revealed[field.id]);
     const fieldLink = field.kind === 'url' ? safeExternalUrl(field.value) : null;
+    const copied = copyState.id === field.id && copyState.ok;
+    const failed = copyState.id === field.id && !copyState.ok;
 
     return (
       <div key={field.id} className="detail-field">
@@ -90,15 +105,17 @@ export default function EntryDetail({
         <div className="detail-field-row">
           <button
             type="button"
-            className="detail-value-btn"
-            onClick={() => copy(field.value, field.id)}
+            className={`detail-value-btn${copied ? ' copied' : ''}${failed ? ' copy-failed' : ''}`}
+            onClick={() => copy(field.value, field.id, fieldLabel(field))}
             title="לחץ להעתקה"
           >
             <span className={secret && !shown ? 'detail-value password-hidden' : 'detail-value'}>
               {secret && !shown ? '••••••••••' : field.value}
             </span>
             <span className="detail-copy-hint">
-              {copiedId === field.id ? <Check size={14} /> : <Copy size={14} />}
+              {copied && <><Check size={14} /> הועתק!</>}
+              {failed && <><AlertTriangle size={14} /> נכשל</>}
+              {!copied && !failed && <Copy size={14} />}
             </span>
           </button>
           {secret && (
@@ -123,7 +140,7 @@ export default function EntryDetail({
             </a>
           )}
         </div>
-        {copiedId === field.id && <span className="detail-copied">הועתק!</span>}
+        {failed && <span className="detail-copy-error">ההעתקה נכשלה. נסה שוב.</span>}
       </div>
     );
   };
@@ -251,10 +268,12 @@ export default function EntryDetail({
                       </span>
                       <span className="password-history-pw">{'••••••••'}</span>
                       <button
-                        onClick={() => copy(ph.password, `hist-${i}`)}
+                        onClick={() => copy(ph.password, `hist-${i}`, 'סיסמה קודמת')}
                         title="העתק"
                       >
-                        {copiedId === `hist-${i}` ? <Check size={12} /> : <Copy size={12} />}
+                        {copyState.id === `hist-${i}` && copyState.ok
+                          ? <Check size={12} className="icon-success" />
+                          : <Copy size={12} />}
                       </button>
                     </div>
                   ))}

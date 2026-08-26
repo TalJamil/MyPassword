@@ -15,6 +15,7 @@ import SecurityDashboard from './pages/SecurityDashboard';
 import BackupRestore from './pages/BackupRestore';
 import { VaultProvider, useVault } from './context/VaultContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { ToastProvider } from './context/ToastContext';
 
 function AppContent() {
   const {
@@ -81,10 +82,12 @@ export default function App() {
   return (
     <ThemeProvider>
       <VaultProvider>
-        <Router>
-          <TitleBar />
-          <AppContent />
-        </Router>
+        <ToastProvider>
+          <Router>
+            <TitleBar />
+            <AppContent />
+          </Router>
+        </ToastProvider>
       </VaultProvider>
     </ThemeProvider>
   );

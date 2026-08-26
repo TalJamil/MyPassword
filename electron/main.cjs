@@ -10,6 +10,7 @@ const {
   isPdf,
   buildRecoveryDocumentHtml,
 } = require('./recoveryPdf.cjs');
+const { copySecret, clearIfUnchanged } = require('./secretClipboard.cjs');
 
 // Move userData to a local folder (not OneDrive) to avoid cache permission errors
 const localAppData = path.join(os.homedir(), 'AppData', 'Local', 'MyPassword');
@@ -282,6 +283,19 @@ ipcMain.handle('pick-image', async () => {
   const base64 = fs.readFileSync(filePath).toString('base64');
   return { dataUrl: `data:${mime};base64,${base64}` };
 });
+
+// ---------------------------------------------------------------------------
+// Clipboard
+//
+// See electron/secretClipboard.cjs for why copying cannot happen in the
+// renderer. The result is returned to the renderer and believed there, so this
+// must never report a success it has not confirmed.
+// ---------------------------------------------------------------------------
+ipcMain.handle('clipboard-copy', async (_event, text, clearAfterMs) => copySecret(text, clearAfterMs));
+
+// Quitting must not leave a password on the clipboard just because the
+// auto-clear timer had not fired yet.
+app.on('will-quit', clearIfUnchanged);
 
 // ---------------------------------------------------------------------------
 // Document attachments

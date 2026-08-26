@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Image picker
   pickImage: () => ipcRenderer.invoke('pick-image'),
 
+  // Clipboard. Goes through the main process because the renderer's own
+  // navigator.clipboard is refused by the permission handler.
+  copySecret: (text, clearAfterMs) => ipcRenderer.invoke('clipboard-copy', text, clearAfterMs),
+
   // Document attachments (PDF / Word / text / images stored inside an entry)
   pickDocuments: () => ipcRenderer.invoke('pick-documents'),
   saveAttachment: (attachment) => ipcRenderer.invoke('attachment-save', attachment),

@@ -459,6 +459,98 @@ async function testAuthScreenLayout(tmpDir) {
 }
 
 // ---------------------------------------------------------------------------
+// 6. Copying a secret to the real OS clipboard
+//
+// This section exists because copying was broken in every shipped build and no
+// test could see it. jsdom tests run against user-event's clipboard stub, which
+// succeeds unconditionally; the renderer in the packaged app has its clipboard
+// writes refused by the permission handler. Only a real Electron process with a
+// real system clipboard can tell the two apart.
+// ---------------------------------------------------------------------------
+async function testClipboard(tmpDir) {
+  section('Clipboard (real system clipboard)');
+
+  const { clipboard } = require('electron');
+  const { copySecret, clearIfUnchanged } = require('../electron/secretClipboard.cjs');
+
+  const previous = clipboard.readText();
+  try {
+    // First: prove the renderer really cannot do this itself, so the IPC detour
+    // is documented as necessary rather than taken on faith.
+    const win = new BrowserWindow({
+      show: true,
+      webPreferences: {
+        preload: path.join(ROOT, 'electron', 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        devTools: false,
+      },
+    });
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    const probePage = path.join(tmpDir, 'clipboard-probe.html');
+    // A bare file:// page rather than the app itself: all the probe needs is a
+    // secure context with the preload attached, and mounting the real renderer
+    // here would call vault IPC handlers this section does not own.
+    fs.writeFileSync(probePage, '<!doctype html><meta charset="utf-8"><title>probe</title><body>clipboard probe</body>');
+    await win.loadURL(pathToFileURL(probePage).href);
+    win.focus();
+    win.webContents.focus();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    clipboard.writeText('sentinel-before-renderer-write');
+    const rendererAttempt = await win.webContents.executeJavaScript(`
+      (async () => {
+        try { await navigator.clipboard.writeText('renderer-write'); return 'ok'; }
+        catch (e) { return e.name; }
+      })()
+    `, true);
+    check('the renderer cannot write the clipboard itself (hence the IPC)',
+      rendererAttempt !== 'ok' && clipboard.readText() === 'sentinel-before-renderer-write',
+      `writeText returned ${rendererAttempt}, clipboard now ${JSON.stringify(clipboard.readText())}`);
+
+    check('the preload bridge exposes the copy path', await win.webContents.executeJavaScript(
+      `typeof window.electronAPI.copySecret === 'function'`));
+
+
+    // The whole chain, end to end: renderer -> preload bridge -> the channel
+    // main.cjs registers -> the real clipboard. A typo in the channel name on
+    // either side would leave the button silently doing nothing again.
+    ipcMain.handle('clipboard-copy', async (_e, text, clearAfterMs) => copySecret(text, clearAfterMs));
+    clipboard.writeText('sentinel-before-bridge-copy');
+    const viaBridge = await win.webContents.executeJavaScript(
+      `window.electronAPI.copySecret('copied-through-the-bridge', 60000)`, true);
+    check('a copy made from the renderer reaches the real clipboard',
+      viaBridge && viaBridge.ok === true && clipboard.readText() === 'copied-through-the-bridge',
+      `bridge returned ${JSON.stringify(viaBridge)}, clipboard now ${JSON.stringify(clipboard.readText())}`);
+    ipcMain.removeHandler('clipboard-copy');
+    clearIfUnchanged();
+    if (!win.isDestroyed()) win.destroy();
+
+    // Then: the path the app actually uses has to put the value there for real.
+    const result = copySecret('a-secret-password', 60000);
+    check('copySecret reports success', result.ok === true, JSON.stringify(result));
+    check('the secret is really on the clipboard',
+      clipboard.readText() === 'a-secret-password', JSON.stringify(clipboard.readText()));
+
+    check('an empty value is refused', copySecret('').ok === false);
+
+    clearIfUnchanged();
+    check('the auto-clear wipes the copied secret', clipboard.readText() === '');
+
+    // And it must not clobber whatever the user copied in the meantime.
+    copySecret('another-secret', 60000);
+    clipboard.writeText('a shopping list the user copied afterwards');
+    clearIfUnchanged();
+    check('the auto-clear leaves a later copy alone',
+      clipboard.readText() === 'a shopping list the user copied afterwards',
+      JSON.stringify(clipboard.readText()));
+  } finally {
+    clipboard.writeText(previous);
+  }
+}
+
+// ---------------------------------------------------------------------------
 
 app.disableHardwareAcceleration();
 
@@ -481,6 +573,7 @@ app.whenReady().then(async () => {
     await testPackagedRenderer(tmpDir);
     await testAuthScreenLayout(tmpDir);
     await testHardening();
+    await testClipboard(tmpDir);
     testAtomicWrites(tmpDir);
     await testRecoveryPdf(tmpDir);
   } catch (err) {

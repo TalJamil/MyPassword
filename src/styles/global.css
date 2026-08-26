@@ -3036,3 +3036,133 @@ select.input {
 .detail-danger:hover {
   color: var(--danger);
 }
+
+/* ============================
+   Copy feedback
+   ============================ */
+.detail-value-btn.copied {
+  border-color: var(--success);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.detail-value-btn.copied .detail-copy-hint {
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 600;
+  gap: 4px;
+}
+
+.detail-value-btn.copy-failed {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.detail-value-btn.copy-failed .detail-copy-hint {
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+  gap: 4px;
+}
+
+.detail-copy-hint {
+  align-items: center;
+  white-space: nowrap;
+}
+
+.detail-copy-error {
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.copied-badge-failed {
+  background: var(--danger);
+}
+
+/* ============================
+   Toast
+   ============================ */
+.toast-layer {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 16px);
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  /* Above the entry view (200) and the confirm dialog (1000): a confirmation
+     that the password is on the clipboard is useless if it renders underneath
+     whatever prompted it. */
+  z-index: 3000;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 48px));
+  padding: 12px 16px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  pointer-events: auto;
+  animation: toast-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-14px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.toast-success {
+  border-color: var(--success);
+  background: linear-gradient(0deg, rgba(34, 197, 94, 0.14), rgba(34, 197, 94, 0.14)), var(--bg-card);
+}
+
+.toast-success .toast-icon {
+  color: var(--success);
+}
+
+.toast-error {
+  border-color: var(--danger);
+  background: linear-gradient(0deg, rgba(239, 68, 68, 0.14), rgba(239, 68, 68, 0.14)), var(--bg-card);
+}
+
+.toast-error .toast-icon {
+  color: var(--danger);
+}
+
+.toast-icon {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-close {
+  display: flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.toast-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}

@@ -505,8 +505,31 @@ describe('the floating entry view', () => {
     expect(screen.queryByRole('button', { name: /שמור שינויים/ })).toBeNull();
 
     await user.click(within(dialog).getAllByTitle('לחץ להעתקה')[0]);
-    expect(await navigator.clipboard.readText()).toBe('my-entry-password');
+    // Asserted against what the main process was handed, not against
+    // user-event's clipboard stub — the renderer's own navigator.clipboard is
+    // refused by the permission handler in the packaged app, so a test that
+    // watched the stub would pass with copying completely broken.
+    expect(harness.state.clipboard).toBe('my-entry-password');
     await within(dialog).findByText('הועתק!');
+  }, TIMEOUT);
+
+  it('says so instead of claiming success when the copy is refused', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    await addEntry({ title: 'Gmail', extra: [['סיסמה', 'הזן או חולל סיסמה', 'my-entry-password']] });
+    await screen.findByRole('heading', { name: 'Gmail' }, waitOpts);
+
+    // Exactly what the packaged app did on every copy for its whole life: the
+    // write is denied, and the UI reported "הועתק!" regardless.
+    harness.state.copyFails = true;
+
+    await user.click(screen.getByRole('heading', { name: 'Gmail' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getAllByTitle('לחץ להעתקה')[0]);
+
+    await within(dialog).findByText(/ההעתקה נכשלה/);
+    expect(within(dialog).queryByText('הועתק!')).toBeNull();
+    expect(harness.state.clipboard).toBeNull();
   }, TIMEOUT);
 
   it('keeps a secret masked until it is asked for', async () => {

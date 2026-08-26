@@ -21,6 +21,8 @@ export function installElectronApiMock({ failWrites = false } = {}) {
     loadPdfResult: null,
     pickImageResult: null,
     pickDocumentsResult: null,
+    clipboard: null,      // what the main process was last asked to copy
+    copyFails: false,     // make the main-process copy refuse, as a denied clipboard does
     saveAttachmentResult: null,
     exportBackupResult: null,
     importBackupResult: null,
@@ -47,6 +49,18 @@ export function installElectronApiMock({ failWrites = false } = {}) {
     vaultExists: vi.fn(async () => disk.has('vault.json')),
 
     pickImage: vi.fn(async () => state.pickImageResult),
+
+    // The renderer copies through the main process, not navigator.clipboard —
+    // the packaged app denies clipboard-sanitized-write, so the web API is not
+    // available to it. Going through this mock is what makes the UI tests
+    // exercise the same path the real app takes; asserting against
+    // user-event's clipboard stub instead would pass no matter how broken
+    // copying actually is.
+    copySecret: vi.fn(async (text) => {
+      if (state.copyFails) return { ok: false, error: 'write-failed' };
+      state.clipboard = text;
+      return { ok: true };
+    }),
 
     // Attachments. `pickDocuments` has no default file to offer, so tests stage
     // one through `pickDocumentsResult`. Saved attachments land in their own map

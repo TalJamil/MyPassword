@@ -1,11 +1,13 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { generatePassword, getPasswordStrength, MIN_LENGTH, MAX_LENGTH } from '../utils/passwordGenerator';
 import { copyToClipboard as copyWithAutoClear } from '../utils/clipboard';
+import { useToast } from '../context/ToastContext';
 import { Copy, RefreshCw } from 'lucide-react';
 
 export default function PasswordGenerator() {
+  const showToast = useToast();
   const [password, setPassword] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState(null);
   const [options, setOptions] = useState({
     length: 16,
     uppercase: true,
@@ -16,7 +18,7 @@ export default function PasswordGenerator() {
 
   const generate = useCallback(() => {
     setPassword(generatePassword(options));
-    setCopied(false);
+    setCopied(null);
   }, [options]);
 
   // Open with a usable password already on screen rather than a placeholder.
@@ -26,9 +28,12 @@ export default function PasswordGenerator() {
 
   const copyToClipboard = async () => {
     if (!password) return;
-    await copyWithAutoClear(password);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    // Announcing the copy without checking is what hid a clipboard that was
+    // refusing every write.
+    const ok = await copyWithAutoClear(password);
+    setCopied(ok ? 'ok' : 'failed');
+    showToast(ok ? 'הסיסמה הועתקה בהצלחה' : 'העתקת הסיסמה נכשלה', ok ? 'success' : 'error');
+    setTimeout(() => setCopied(null), 2000);
   };
 
   const strength = getPasswordStrength(password);
@@ -45,7 +50,8 @@ export default function PasswordGenerator() {
           <div className="generator-output-actions">
             <button onClick={copyToClipboard} disabled={!password} title="העתק">
               <Copy size={18} />
-              {copied && <span className="copied-badge">הועתק!</span>}
+              {copied === 'ok' && <span className="copied-badge">הועתק!</span>}
+              {copied === 'failed' && <span className="copied-badge copied-badge-failed">נכשל</span>}
             </button>
           </div>
         </div>

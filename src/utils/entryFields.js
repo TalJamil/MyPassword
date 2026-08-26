@@ -51,10 +51,23 @@ export function newField(kind) {
 const LEGACY_CUSTOM_TYPES = new Set(['text', 'secret', 'api']);
 
 // Reads any entry — new-format or legacy — as one ordered field list.
+// Ids have to be stable across calls, not just unique within one.
+//
+// They key per-field UI state — which password is revealed, which row just
+// flashed "copied" — and this function runs on every render. Minting a UUID here
+// meant that for an entry with no stored `fields` array (anything saved before
+// that array existed), the very re-render caused by revealing a password gave
+// every field a new id, so the state was instantly orphaned: the eye button did
+// nothing at all, and the copy confirmation never appeared. Deriving the id from
+// the position instead makes it survive re-renders, which is the whole job.
+function derivedId(kind, index) {
+  return `${kind}:${index}`;
+}
+
 export function toFieldList(entry) {
   if (Array.isArray(entry?.fields)) {
-    return entry.fields.map((f) => ({
-      id: f?.id ?? crypto.randomUUID(),
+    return entry.fields.map((f, index) => ({
+      id: f?.id ?? derivedId(f?.kind ?? 'text', index),
       kind: BY_KIND[f?.kind] ? f.kind : 'text',
       label: String(f?.label ?? ''),
       value: String(f?.value ?? ''),
@@ -64,7 +77,7 @@ export function toFieldList(entry) {
   const fields = [];
   const push = (kind, value, label = '') => {
     if (value == null || String(value) === '') return;
-    fields.push({ id: crypto.randomUUID(), kind, label, value: String(value) });
+    fields.push({ id: derivedId(kind, fields.length), kind, label, value: String(value) });
   };
 
   push('username', entry?.username);
@@ -90,8 +103,8 @@ export function fieldsToEntryShape(fields) {
   const firstValue = (kind) => kept.find((f) => f.kind === kind)?.value ?? '';
 
   return {
-    fields: kept.map((f) => ({
-      id: f.id ?? crypto.randomUUID(),
+    fields: kept.map((f, index) => ({
+      id: f.id ?? derivedId(f.kind, index),
       kind: f.kind,
       label: String(f.label ?? '').trim(),
       value: f.value,
