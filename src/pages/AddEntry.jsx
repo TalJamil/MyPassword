@@ -3,28 +3,49 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVault, DEFAULT_CATEGORIES } from '../context/VaultContext';
 import { generatePassword, getPasswordStrength } from '../utils/passwordGenerator';
 import { pickImageDataUrl, IMAGE_PICKER_ERRORS } from '../utils/imagePicker';
-import { Save, Shuffle, Eye, EyeOff, ArrowRight, ImagePlus, X, Plus } from 'lucide-react';
+import {
+  FIELD_KINDS,
+  fieldKindInfo,
+  isSecretKind,
+  newField,
+  toFieldList,
+  fieldsToEntryShape,
+} from '../utils/entryFields';
+import {
+  ATTACHMENT_ERRORS,
+  attachmentKind,
+  attachmentDataUrl,
+  formatBytes,
+  pickDocuments,
+  totalAttachmentBytes,
+  withAddedAttachments,
+} from '../utils/attachments';
+import {
+  Save, Shuffle, Eye, EyeOff, ArrowRight, ImagePlus, X, Plus,
+  Paperclip, FileText, FileType2, Image as ImageIcon, File,
+} from 'lucide-react';
 
 // Sentinel for "define a new category inline". It is not a stored category key,
 // so it can never collide with one coming from the vault.
 const NEW_CATEGORY = '__new__';
 
-const OPTIONAL_FIELDS = [
+// Sections a single entry can only have one of. The value-carrying fields
+// (passwords, addresses, notes...) are deliberately *not* here — they are
+// repeatable and live in `form.fields`.
+const OPTIONAL_SECTIONS = [
   { key: 'icon', label: 'תמונה' },
   { key: 'category', label: 'קטגוריה' },
   { key: 'folderId', label: 'תיקייה' },
-  { key: 'username', label: 'שם משתמש / אימייל' },
-  { key: 'password', label: 'סיסמה' },
-  { key: 'url', label: 'כתובת אתר (URL)' },
-  { key: 'notes', label: 'הערות' },
-  { key: 'customFields', label: 'שדות מותאמים אישית (API, PIN...)' },
+  { key: 'attachments', label: 'קבצים ומסמכים' },
 ];
 
-const CUSTOM_FIELD_TYPES = [
-  { value: 'text', label: 'טקסט' },
-  { value: 'secret', label: 'סודי (סיסמה/PIN)' },
-  { value: 'api', label: 'API Key' },
-];
+const ATTACHMENT_ICONS = {
+  image: ImageIcon,
+  pdf: FileType2,
+  doc: FileText,
+  text: FileText,
+  other: File,
+};
 
 export default function AddEntry() {
   const { id } = useParams();
@@ -42,21 +63,18 @@ export default function AddEntry() {
 
   const [form, setForm] = useState({
     title: '',
-    username: '',
-    password: '',
-    url: '',
     category: 'website',
     folderId: folderFromUrl || null,
     icon: null,
-    notes: '',
-    customFields: [],
+    fields: [],
+    attachments: [],
   });
-  const [showPassword, setShowPassword] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState('');
-  const [visibleFields, setVisibleFields] = useState(new Set());
+  const [visibleSections, setVisibleSections] = useState(new Set());
   const [showFieldPicker, setShowFieldPicker] = useState(false);
-  const [visibleCustomPasswords, setVisibleCustomPasswords] = useState({});
+  const [revealed, setRevealed] = useState({});
   const [iconError, setIconError] = useState('');
+  const [attachmentError, setAttachmentError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
   const hydratedFor = useRef(null);
@@ -71,26 +89,20 @@ export default function AddEntry() {
         hydratedFor.current = id;
         setForm({
           title: entry.title || '',
-          username: entry.username || '',
-          password: entry.password || '',
-          url: entry.url || '',
           category: entry.category || 'website',
           folderId: entry.folderId || null,
           icon: entry.icon || null,
-          notes: entry.notes || '',
-          customFields: entry.customFields || [],
+          // Entries saved before this version carry no `fields` array;
+          // toFieldList builds one from username/password/url/notes/customFields.
+          fields: toFieldList(entry),
+          attachments: entry.attachments || [],
         });
-        // Show fields that have values in edit mode
-        const fields = new Set();
-        if (entry.icon) fields.add('icon');
-        if (entry.category) fields.add('category');
-        if (entry.folderId) fields.add('folderId');
-        if (entry.username) fields.add('username');
-        if (entry.password) fields.add('password');
-        if (entry.url) fields.add('url');
-        if (entry.notes) fields.add('notes');
-        if (entry.customFields && entry.customFields.length > 0) fields.add('customFields');
-        setVisibleFields(fields);
+        const sections = new Set();
+        if (entry.icon) sections.add('icon');
+        if (entry.category) sections.add('category');
+        if (entry.folderId) sections.add('folderId');
+        if (entry.attachments && entry.attachments.length > 0) sections.add('attachments');
+        setVisibleSections(sections);
       }
     }
   }, [id, entries, isEdit]);
@@ -99,9 +111,53 @@ export default function AddEntry() {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
   };
 
-  const handleGenerate = () => {
-    setForm((prev) => ({ ...prev, password: generatePassword() }));
-    setShowPassword(true);
+  // ---- Repeatable value fields ----
+  const addFieldOfKind = (kind) => {
+    setForm((prev) => ({ ...prev, fields: [...prev.fields, newField(kind)] }));
+    setShowFieldPicker(false);
+  };
+
+  const patchField = (fieldId, patch) => {
+    setForm((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) => (f.id === fieldId ? { ...f, ...patch } : f)),
+    }));
+  };
+
+  const removeFieldById = (fieldId) => {
+    setForm((prev) => ({ ...prev, fields: prev.fields.filter((f) => f.id !== fieldId) }));
+  };
+
+  // Inserts the new row directly under the one it was added from, so a second
+  // email sits next to the first instead of at the bottom of the form.
+  const duplicateKind = (fieldId, kind) => {
+    setForm((prev) => {
+      const index = prev.fields.findIndex((f) => f.id === fieldId);
+      const next = [...prev.fields];
+      next.splice(index + 1, 0, newField(kind));
+      return { ...prev, fields: next };
+    });
+  };
+
+  const handleGenerate = (fieldId) => {
+    patchField(fieldId, { value: generatePassword() });
+    setRevealed((prev) => ({ ...prev, [fieldId]: true }));
+  };
+
+  // ---- Sections ----
+  const addSection = (key) => {
+    setVisibleSections((prev) => new Set([...prev, key]));
+    setShowFieldPicker(false);
+  };
+
+  const removeSection = (key) => {
+    setVisibleSections((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    if (key === 'icon') setForm((prev) => ({ ...prev, icon: null }));
+    if (key === 'attachments') setForm((prev) => ({ ...prev, attachments: [] }));
   };
 
   const handlePickIcon = async () => {
@@ -114,23 +170,52 @@ export default function AddEntry() {
     }
   };
 
+  // ---- Attachments ----
+  const handlePickDocuments = async () => {
+    setAttachmentError('');
+    const result = await pickDocuments();
+    if (result.error) {
+      setAttachmentError(ATTACHMENT_ERRORS[result.error] ?? ATTACHMENT_ERRORS['read-failed']);
+      return;
+    }
+    if (!result.files || result.files.length === 0) return;
+    setForm((prev) => {
+      const added = withAddedAttachments(prev.attachments, result.files);
+      if (added.error) {
+        setAttachmentError(ATTACHMENT_ERRORS[added.error]);
+        return prev;
+      }
+      return { ...prev, attachments: added.attachments };
+    });
+  };
+
+  const removeAttachment = (attachmentId) => {
+    setForm((prev) => ({
+      ...prev,
+      attachments: prev.attachments.filter((a) => a.id !== attachmentId),
+    }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (saving) return;
-    let finalForm = { ...form };
-    if (visibleFields.has('category') && form.category === NEW_CATEGORY) {
+
+    let category = form.category;
+    if (visibleSections.has('category') && category === NEW_CATEGORY) {
       if (!customCategoryName.trim()) return;
-      finalForm.category = await addCustomCategory(customCategoryName);
+      category = await addCustomCategory(customCategoryName);
     }
-    // Clear values of hidden fields
-    if (!visibleFields.has('username')) finalForm.username = '';
-    if (!visibleFields.has('password')) finalForm.password = '';
-    if (!visibleFields.has('url')) finalForm.url = '';
-    if (!visibleFields.has('notes')) finalForm.notes = '';
-    if (!visibleFields.has('category')) finalForm.category = '';
-    if (!visibleFields.has('folderId')) finalForm.folderId = null;
-    if (!visibleFields.has('icon')) finalForm.icon = null;
-    if (!visibleFields.has('customFields')) finalForm.customFields = [];
+
+    // `fieldsToEntryShape` drops empty rows and re-derives the legacy
+    // username/password/url/notes mirrors that the rest of the app reads.
+    const finalForm = {
+      title: form.title,
+      ...fieldsToEntryShape(form.fields),
+      category: visibleSections.has('category') ? category : '',
+      folderId: visibleSections.has('folderId') ? form.folderId : null,
+      icon: visibleSections.has('icon') ? form.icon : null,
+      attachments: visibleSections.has('attachments') ? form.attachments : [],
+    };
 
     setSaving(true);
     setSubmitError('');
@@ -152,21 +237,101 @@ export default function AddEntry() {
     navigate(backFolder ? `/?folder=${backFolder}` : '/');
   };
 
-  const addField = (key) => {
-    setVisibleFields((prev) => new Set([...prev, key]));
-    setShowFieldPicker(false);
-  };
+  const hiddenSections = OPTIONAL_SECTIONS.filter((s) => !visibleSections.has(s.key));
+  const attachmentsTotal = totalAttachmentBytes(form.attachments);
 
-  const removeField = (key) => {
-    setVisibleFields((prev) => {
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
-    });
-  };
+  const renderField = (field) => {
+    const info = fieldKindInfo(field.kind);
+    const secret = isSecretKind(field.kind);
+    const shown = Boolean(revealed[field.id]);
+    const strength = field.kind === 'password' ? getPasswordStrength(field.value) : null;
 
-  const hiddenFields = OPTIONAL_FIELDS.filter((f) => !visibleFields.has(f.key));
-  const strength = getPasswordStrength(form.password);
+    return (
+      <div key={field.id} className="form-group form-group-removable entry-field-group">
+        <div className="form-group-header">
+          <input
+            type="text"
+            className="entry-field-label-input"
+            value={field.label}
+            onChange={(e) => patchField(field.id, { label: e.target.value })}
+            placeholder={info.label}
+            aria-label={'שם השדה: ' + info.label}
+          />
+          <div className="entry-field-head-actions">
+            <button
+              type="button"
+              className="form-group-remove"
+              onClick={() => duplicateKind(field.id, field.kind)}
+              title={'הוסף עוד ' + info.label}
+              aria-label={'הוסף עוד ' + info.label}
+            >
+              <Plus size={14} />
+            </button>
+            <button
+              type="button"
+              className="form-group-remove"
+              onClick={() => removeFieldById(field.id)}
+              title="הסר שדה"
+              aria-label={'הסר ' + info.label}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+
+        {info.multiline ? (
+          <textarea
+            value={field.value}
+            onChange={(e) => patchField(field.id, { value: e.target.value })}
+            placeholder={info.placeholder}
+            className="input textarea"
+            rows={3}
+          />
+        ) : (
+          <div className="input-group">
+            <input
+              type={secret && !shown ? 'password' : 'text'}
+              value={field.value}
+              onChange={(e) => patchField(field.id, { value: e.target.value })}
+              placeholder={info.placeholder}
+              className="input"
+              dir={field.kind === 'text' ? 'auto' : 'ltr'}
+            />
+            {secret && (
+              <button
+                type="button"
+                className="input-icon-btn"
+                onClick={() => setRevealed((prev) => ({ ...prev, [field.id]: !prev[field.id] }))}
+                aria-label={shown ? 'הסתר' : 'הצג'}
+              >
+                {shown ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            )}
+            {field.kind === 'password' && (
+              <button
+                type="button"
+                className="input-icon-btn generate-btn"
+                onClick={() => handleGenerate(field.id)}
+                aria-label="חולל סיסמה"
+              >
+                <Shuffle size={18} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {strength && field.value && (
+          <div
+            className="strength-bar"
+            style={{ '--strength-width': `${(strength.score / 6) * 100}%`, '--strength-color': strength.color }}
+          >
+            <div className="strength-fill" />
+            <span className="strength-label">{strength.label}</span>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="add-page page-enter">
@@ -175,7 +340,7 @@ export default function AddEntry() {
           <ArrowRight size={18} />
           חזרה
         </button>
-        <h1>{isEdit ? 'עריכת סיסמה' : 'הוספת סיסמה חדשה'}</h1>
+        <h1>{isEdit ? 'עריכת כרטיסייה' : 'הוספת כרטיסייה חדשה'}</h1>
       </div>
 
       <form onSubmit={handleSubmit} className="entry-form">
@@ -191,11 +356,11 @@ export default function AddEntry() {
           />
         </div>
 
-        {visibleFields.has('icon') && (
+        {visibleSections.has('icon') && (
           <div className="form-group form-group-removable">
             <div className="form-group-header">
               <label>תמונה</label>
-              <button type="button" className="form-group-remove" onClick={() => { removeField('icon'); setForm((prev) => ({ ...prev, icon: null })); }}>
+              <button type="button" className="form-group-remove" onClick={() => removeSection('icon')}>
                 <X size={14} />
               </button>
             </div>
@@ -223,11 +388,11 @@ export default function AddEntry() {
           </div>
         )}
 
-        {visibleFields.has('category') && (
+        {visibleSections.has('category') && (
           <div className="form-group form-group-removable">
             <div className="form-group-header">
               <label>קטגוריה</label>
-              <button type="button" className="form-group-remove" onClick={() => removeField('category')}>
+              <button type="button" className="form-group-remove" onClick={() => removeSection('category')}>
                 <X size={14} />
               </button>
             </div>
@@ -253,11 +418,11 @@ export default function AddEntry() {
           </div>
         )}
 
-        {visibleFields.has('folderId') && (
+        {visibleSections.has('folderId') && (
           <div className="form-group form-group-removable">
             <div className="form-group-header">
               <label>תיקייה</label>
-              <button type="button" className="form-group-remove" onClick={() => removeField('folderId')}>
+              <button type="button" className="form-group-remove" onClick={() => removeSection('folderId')}>
                 <X size={14} />
               </button>
             </div>
@@ -272,210 +437,96 @@ export default function AddEntry() {
           </div>
         )}
 
-        {visibleFields.has('username') && (
-          <div className="form-group form-group-removable">
-            <div className="form-group-header">
-              <label>שם משתמש / אימייל</label>
-              <button type="button" className="form-group-remove" onClick={() => removeField('username')}>
-                <X size={14} />
-              </button>
-            </div>
-            <input
-              name="username"
-              value={form.username}
-              onChange={handleChange}
-              placeholder="user@example.com"
-              className="input"
-            />
-          </div>
-        )}
+        {form.fields.map(renderField)}
 
-        {visibleFields.has('password') && (
+        {visibleSections.has('attachments') && (
           <div className="form-group form-group-removable">
             <div className="form-group-header">
-              <label>סיסמה</label>
-              <button type="button" className="form-group-remove" onClick={() => removeField('password')}>
+              <label>
+                <Paperclip size={14} /> קבצים ומסמכים
+              </label>
+              <button type="button" className="form-group-remove" onClick={() => removeSection('attachments')}>
                 <X size={14} />
               </button>
             </div>
-            <div className="input-group">
-              <input
-                name="password"
-                type={showPassword ? 'text' : 'password'}
-                value={form.password}
-                onChange={handleChange}
-                placeholder="הזן או חולל סיסמה"
-                className="input"
-              />
-              <button
-                type="button"
-                className="input-icon-btn"
-                onClick={() => setShowPassword(!showPassword)}
-              >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-              <button type="button" className="input-icon-btn generate-btn" onClick={handleGenerate}>
-                <Shuffle size={18} />
-              </button>
-            </div>
-            {form.password && (
-              <div className="strength-bar" style={{ '--strength-width': `${(strength.score / 6) * 100}%`, '--strength-color': strength.color }}>
-                <div className="strength-fill" />
-                <span className="strength-label">
-                  {strength.label}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-
-        {visibleFields.has('url') && (
-          <div className="form-group form-group-removable">
-            <div className="form-group-header">
-              <label>כתובת אתר (URL)</label>
-              <button type="button" className="form-group-remove" onClick={() => removeField('url')}>
-                <X size={14} />
-              </button>
-            </div>
-            <input
-              name="url"
-              value={form.url}
-              onChange={handleChange}
-              placeholder="https://example.com"
-              className="input"
-            />
-          </div>
-        )}
-
-        {visibleFields.has('notes') && (
-          <div className="form-group form-group-removable">
-            <div className="form-group-header">
-              <label>הערות</label>
-              <button type="button" className="form-group-remove" onClick={() => removeField('notes')}>
-                <X size={14} />
-              </button>
-            </div>
-            <textarea
-              name="notes"
-              value={form.notes}
-              onChange={handleChange}
-              placeholder="הערות נוספות..."
-              className="input textarea"
-              rows={3}
-            />
-          </div>
-        )}
-
-        {visibleFields.has('customFields') && (
-          <div className="form-group form-group-removable">
-            <div className="form-group-header">
-              <label>שדות מותאמים אישית</label>
-              <button type="button" className="form-group-remove" onClick={() => { removeField('customFields'); setForm((prev) => ({ ...prev, customFields: [] })); }}>
-                <X size={14} />
-              </button>
-            </div>
-            <div className="custom-fields-list">
-              {form.customFields.map((field, idx) => (
-                <div key={idx} className="custom-field-row">
-                  <select
-                    value={field.type}
-                    onChange={(e) => {
-                      const newFields = [...form.customFields];
-                      newFields[idx] = { ...newFields[idx], type: e.target.value };
-                      setForm((prev) => ({ ...prev, customFields: newFields }));
-                    }}
-                    className="input custom-field-type"
-                  >
-                    {CUSTOM_FIELD_TYPES.map((t) => (
-                      <option key={t.value} value={t.value}>{t.label}</option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={field.label}
-                    onChange={(e) => {
-                      const newFields = [...form.customFields];
-                      newFields[idx] = { ...newFields[idx], label: e.target.value };
-                      setForm((prev) => ({ ...prev, customFields: newFields }));
-                    }}
-                    placeholder="שם השדה"
-                    className="input custom-field-label"
-                  />
-                  <div className="custom-field-value-wrap">
-                    <input
-                      type={(field.type === 'secret' || field.type === 'api') && !visibleCustomPasswords[idx] ? 'password' : 'text'}
-                      value={field.value}
-                      onChange={(e) => {
-                        const newFields = [...form.customFields];
-                        newFields[idx] = { ...newFields[idx], value: e.target.value };
-                        setForm((prev) => ({ ...prev, customFields: newFields }));
-                      }}
-                      placeholder={field.type === 'api' ? 'API Key / Value' : field.type === 'secret' ? 'ערך סודי' : 'ערך'}
-                      className="input custom-field-value"
-                      dir="ltr"
-                    />
-                    {(field.type === 'secret' || field.type === 'api') && (
-                      <button
-                        type="button"
-                        className="custom-field-eye"
-                        onClick={() => setVisibleCustomPasswords((prev) => ({ ...prev, [idx]: !prev[idx] }))}
-                      >
-                        {visibleCustomPasswords[idx] ? <EyeOff size={14} /> : <Eye size={14} />}
-                      </button>
+            <div className="attachment-list">
+              {form.attachments.map((att) => {
+                const Icon = ATTACHMENT_ICONS[attachmentKind(att)] ?? File;
+                return (
+                  <div key={att.id} className="attachment-row">
+                    {attachmentKind(att) === 'image' ? (
+                      <img src={attachmentDataUrl(att)} alt="" className="attachment-thumb" />
+                    ) : (
+                      <span className="attachment-icon"><Icon size={18} /></span>
                     )}
+                    <div className="attachment-meta">
+                      <span className="attachment-name" title={att.name}>{att.name}</span>
+                      <span className="attachment-size">{formatBytes(att.size)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="form-group-remove"
+                      onClick={() => removeAttachment(att.id)}
+                      aria-label={'הסר את ' + att.name}
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="form-group-remove"
-                    onClick={() => {
-                      const newFields = form.customFields.filter((_, i) => i !== idx);
-                      setForm((prev) => ({ ...prev, customFields: newFields }));
-                    }}
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="add-field-btn custom-field-add-btn"
-                onClick={() => {
-                  setForm((prev) => ({
-                    ...prev,
-                    customFields: [...prev.customFields, { type: 'text', label: '', value: '' }],
-                  }));
-                }}
-              >
+                );
+              })}
+              <button type="button" className="add-field-btn custom-field-add-btn" onClick={handlePickDocuments}>
                 <Plus size={16} />
-                <span>הוסף שדה</span>
+                <span>הוסף קובץ</span>
               </button>
             </div>
+            {form.attachments.length > 0 && (
+              <p className="attachment-total">סך הכל {formatBytes(attachmentsTotal)}</p>
+            )}
+            {attachmentError && <p className="error-text error-text-right">{attachmentError}</p>}
           </div>
         )}
 
-        {hiddenFields.length > 0 && (
-          <div className="add-field-section">
-            <button type="button" className="add-field-btn" onClick={() => setShowFieldPicker(!showFieldPicker)}>
-              <Plus size={18} />
-              <span>הוסף שדה</span>
-            </button>
-            {showFieldPicker && (
-              <div className="field-picker">
-                {hiddenFields.map((field) => (
-                  <button
-                    key={field.key}
-                    type="button"
-                    className="field-picker-option"
-                    onClick={() => addField(field.key)}
-                  >
-                    <Plus size={14} />
-                    {field.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        <div className="add-field-section">
+          <button type="button" className="add-field-btn" onClick={() => setShowFieldPicker(!showFieldPicker)}>
+            <Plus size={18} />
+            <span>הוסף שדה</span>
+          </button>
+          {showFieldPicker && (
+            <div className="field-picker">
+              {/* Every kind stays on the menu however many times it has already
+                  been used — that is the whole point: one entry can carry three
+                  passwords and two email addresses. */}
+              <span className="field-picker-group">שדות</span>
+              {FIELD_KINDS.map((kind) => (
+                <button
+                  key={kind.kind}
+                  type="button"
+                  className="field-picker-option"
+                  onClick={() => addFieldOfKind(kind.kind)}
+                >
+                  <Plus size={14} />
+                  {kind.label}
+                </button>
+              ))}
+              {hiddenSections.length > 0 && (
+                <>
+                  <span className="field-picker-group">נוסף</span>
+                  {hiddenSections.map((section) => (
+                    <button
+                      key={section.key}
+                      type="button"
+                      className="field-picker-option"
+                      onClick={() => addSection(section.key)}
+                    >
+                      <Plus size={14} />
+                      {section.label}
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </div>
 
         {submitError && <p className="error-text">{submitError}</p>}
 

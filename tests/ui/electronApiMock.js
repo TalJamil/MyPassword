@@ -13,11 +13,15 @@ export const recoveryPdf = require('../../electron/recoveryPdf.cjs');
 
 export function installElectronApiMock({ failWrites = false } = {}) {
   const disk = new Map();
+  const savedAttachments = new Map();
   const state = {
     disk,
+    savedAttachments,
     savePdfResult: null,   // set to override what the save dialog "returns"
     loadPdfResult: null,
     pickImageResult: null,
+    pickDocumentsResult: null,
+    saveAttachmentResult: null,
     exportBackupResult: null,
     importBackupResult: null,
     failWrites,
@@ -43,6 +47,18 @@ export function installElectronApiMock({ failWrites = false } = {}) {
     vaultExists: vi.fn(async () => disk.has('vault.json')),
 
     pickImage: vi.fn(async () => state.pickImageResult),
+
+    // Attachments. `pickDocuments` has no default file to offer, so tests stage
+    // one through `pickDocumentsResult`. Saved attachments land in their own map
+    // rather than in `disk`, so a saved .pdf attachment cannot be mistaken for
+    // the recovery-key PDF the tests look up by extension.
+    pickDocuments: vi.fn(async () => state.pickDocumentsResult ?? { canceled: true }),
+
+    saveAttachment: vi.fn(async ({ name, data }) => {
+      if (state.saveAttachmentResult) return state.saveAttachmentResult;
+      savedAttachments.set(name, Buffer.from(data, 'base64'));
+      return { ok: true, filePath: `Documents/${name}` };
+    }),
 
     // Writes a real PDF (a minimal one) carrying a real embedded marker, so the
     // save/load pair is verified end to end rather than mocked away.

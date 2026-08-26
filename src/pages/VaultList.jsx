@@ -2,30 +2,25 @@ import React, { useState } from 'react';
 import { useVault, DEFAULT_CATEGORIES } from '../context/VaultContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { copyToClipboard as copyWithAutoClear } from '../utils/clipboard';
+import EntryDetail from '../components/EntryDetail';
 import { safeExternalUrl } from '../utils/url';
+import { toFieldList, fieldLabel, isSecretKind } from '../utils/entryFields';
 import {
   Search,
-  Eye,
-  EyeOff,
-  Copy,
   Pencil,
   Trash2,
   Globe,
   User,
   KeyRound,
   ExternalLink,
-  FolderOpen,
   Plus,
   Code2,
   Star,
-  History,
-  ChevronDown,
-  ChevronUp,
   X,
   Check,
   AlertTriangle,
-  Key,
+  Paperclip,
+  List,
 } from 'lucide-react';
 
 const CATEGORY_ICONS = {
@@ -38,7 +33,7 @@ const CATEGORY_ICONS = {
 };
 
 export default function VaultList() {
-  const { entries, deleteEntry, folders, customCategories, toggleFavorite, addCustomCategory, deleteCustomCategory, moveEntryToFolder } = useVault();
+  const { entries, deleteEntry, folders, customCategories, toggleFavorite, addCustomCategory, deleteCustomCategory } = useVault();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const activeFolderId = searchParams.get('folder');
@@ -47,14 +42,11 @@ export default function VaultList() {
 
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
-  const [visiblePasswords, setVisiblePasswords] = useState({});
-  const [copiedId, setCopiedId] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState({ open: false });
-  const [expandedHistory, setExpandedHistory] = useState({});
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
-  const [visibleCustomFields, setVisibleCustomFields] = useState({});
   const [draggedEntryId, setDraggedEntryId] = useState(null);
+  const [openEntryId, setOpenEntryId] = useState(null);
 
   const PASSWORD_AGE_WARNING_DAYS = 90;
 
@@ -68,11 +60,25 @@ export default function VaultList() {
     return entry.password && getPasswordAgeDays(entry) >= PASSWORD_AGE_WARNING_DAYS;
   };
 
+  const allCategories = customCategories.length > 0 ? customCategories : DEFAULT_CATEGORIES;
+
+  // An entry can now carry any number of fields, so searching only the three
+  // legacy columns would miss the second email address the user just added.
+  // Secret values stay out of the haystack — matching a password by typing it is
+  // not something anyone asks for, and it would surface entries for a substring
+  // of their own secret.
+  const searchHaystack = (entry) => {
+    const parts = [entry.title, entry.username, entry.url];
+    for (const field of toFieldList(entry)) {
+      parts.push(fieldLabel(field));
+      if (!isSecretKind(field.kind)) parts.push(field.value);
+    }
+    for (const attachment of entry.attachments ?? []) parts.push(attachment.name);
+    return parts.filter(Boolean).join(' ').toLowerCase();
+  };
+
   const filtered = entries.filter((entry) => {
-    const matchSearch =
-      entry.title?.toLowerCase().includes(search.toLowerCase()) ||
-      entry.username?.toLowerCase().includes(search.toLowerCase()) ||
-      entry.url?.toLowerCase().includes(search.toLowerCase());
+    const matchSearch = !search || searchHaystack(entry).includes(search.toLowerCase());
     const matchCategory = activeCategory === 'all' || entry.category === activeCategory;
     const matchFolder = activeFolderId ? entry.folderId === activeFolderId : true;
     const matchFavorites = showFavorites ? entry.favorite : true;
@@ -84,25 +90,20 @@ export default function VaultList() {
     return 0;
   });
 
-  const togglePassword = (id) => {
-    setVisiblePasswords((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const copyToClipboard = async (text, id) => {
-    await copyWithAutoClear(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
+  const openEntry = entries.find((e) => e.id === openEntryId) ?? null;
+  const categoryLabelOf = (entry) => allCategories.find((c) => c.key === entry?.category)?.label ?? '';
+  const folderNameOf = (entry) => folders.find((f) => f.id === entry?.folderId)?.name ?? '';
 
   const handleDelete = (id, title) => {
     setConfirmDialog({
       open: true,
-      title: 'מחיקת סיסמה',
+      title: 'מחיקת כרטיסייה',
       message: `האם למחוק את "${title}"?`,
       confirmText: 'מחק',
       danger: true,
       onConfirm: async () => {
         await deleteEntry(id);
+        setOpenEntryId((current) => (current === id ? null : current));
         setConfirmDialog({ open: false });
       },
     });
@@ -157,7 +158,7 @@ export default function VaultList() {
         >
           הכל
         </button>
-        {(customCategories.length > 0 ? customCategories : DEFAULT_CATEGORIES).map((cat) => (
+        {allCategories.map((cat) => (
           <div key={cat.key} className="category-chip-wrapper">
             <button
               className={`category-chip ${activeCategory === cat.key ? 'active' : ''}`}
@@ -256,186 +257,129 @@ export default function VaultList() {
         </div>
       ) : (
         <div className="vault-grid">
-          {filtered.map((entry, index) => (
-            <div
-              key={entry.id}
-              className={`vault-card card-enter card-delay-${Math.min(index, 9)} ${draggedEntryId === entry.id ? 'dragging' : ''}`}
-              draggable
-              onDragStart={(e) => {
-                setDraggedEntryId(entry.id);
-                e.dataTransfer.setData('text/plain', entry.id);
-                e.dataTransfer.effectAllowed = 'move';
-              }}
-              onDragEnd={() => setDraggedEntryId(null)}
-            >
-              <div className="vault-card-header">
-                <div className="vault-card-icon">
-                  {entry.icon
-                    ? <img src={entry.icon} alt="" className="vault-card-custom-icon" />
-                    : (CATEGORY_ICONS[entry.category] || <KeyRound size={20} />)
+          {filtered.map((entry, index) => {
+            const fields = toFieldList(entry);
+            const attachmentCount = (entry.attachments ?? []).length;
+            const link = safeExternalUrl(entry.url);
+
+            // The card is a summary that opens the entry; the values themselves
+            // (and copying them) live in the detail view. Anything clickable
+            // inside it has to stop the click here, or the quick actions would
+            // also pop the dialog open behind them.
+            return (
+              <div
+                key={entry.id}
+                role="button"
+                tabIndex={0}
+                className={`vault-card vault-card-openable card-enter card-delay-${Math.min(index, 9)} ${draggedEntryId === entry.id ? 'dragging' : ''}`}
+                onClick={() => setOpenEntryId(entry.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setOpenEntryId(entry.id);
                   }
-                </div>
-                <div className="vault-card-info">
-                  <h3>
-                    {entry.title}
-                    {isPasswordOld(entry) && (
-                      <span className="password-age-badge" title={`הסיסמה לא שונתה ${getPasswordAgeDays(entry)} ימים`}>
-                        <AlertTriangle size={13} />
-                      </span>
-                    )}
-                  </h3>
-                  {entry.url && (
-                    <span className="vault-card-url">
-                      <Globe size={12} />
-                      {entry.url}
-                    </span>
-                  )}
-                </div>
-                <div className="vault-card-actions">
-                  <button
-                    onClick={() => toggleFavorite(entry.id)}
-                    title={entry.favorite ? 'הסר ממועדפים' : 'הוסף למועדפים'}
-                    className={entry.favorite ? 'favorite-active' : ''}
-                  >
-                    <Star size={16} fill={entry.favorite ? '#f59e0b' : 'none'} stroke={entry.favorite ? '#f59e0b' : 'currentColor'} />
-                  </button>
-                  <button onClick={() => navigate(`/edit/${entry.id}`)} title="ערוך">
-                    <Pencil size={16} />
-                  </button>
-                  <button onClick={() => handleDelete(entry.id, entry.title)} title="מחק">
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-              </div>
-
-              <div className="vault-card-body">
-                {entry.username && (
-                  <div className="vault-field">
-                    <label>
-                      <User size={14} /> שם משתמש
-                    </label>
-                    <div className="vault-field-value">
-                      <span>{entry.username}</span>
-                      <button
-                        onClick={() => copyToClipboard(entry.username, `user-${entry.id}`)}
-                        title="העתק"
-                      >
-                        <Copy size={14} />
-                        {copiedId === `user-${entry.id}` && <span className="copied-badge">הועתק!</span>}
-                      </button>
-                    </div>
+                }}
+                draggable
+                onDragStart={(e) => {
+                  setDraggedEntryId(entry.id);
+                  e.dataTransfer.setData('text/plain', entry.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={() => setDraggedEntryId(null)}
+              >
+                <div className="vault-card-header">
+                  <div className="vault-card-icon">
+                    {entry.icon
+                      ? <img src={entry.icon} alt="" className="vault-card-custom-icon" />
+                      : (CATEGORY_ICONS[entry.category] || <KeyRound size={20} />)
+                    }
                   </div>
-                )}
-
-                {entry.password && (
-                  <div className="vault-field">
-                    <label>
-                      <KeyRound size={14} /> סיסמה
+                  <div className="vault-card-info">
+                    <h3>
+                      {entry.title}
                       {isPasswordOld(entry) && (
-                        <span className="password-age-label">
-                          ({getPasswordAgeDays(entry)} ימים)
+                        <span className="password-age-badge" title={`הסיסמה לא שונתה ${getPasswordAgeDays(entry)} ימים`}>
+                          <AlertTriangle size={13} />
                         </span>
                       )}
-                    </label>
-                    <div className="vault-field-value">
-                      <span className={visiblePasswords[entry.id] ? '' : 'password-hidden'}>
-                        {visiblePasswords[entry.id] ? entry.password : '••••••••••'}
+                    </h3>
+                    {entry.url && (
+                      <span className="vault-card-url">
+                        <Globe size={12} />
+                        {entry.url}
                       </span>
-                      <div className="vault-field-actions">
-                        <button onClick={() => togglePassword(entry.id)}>
-                          {visiblePasswords[entry.id] ? <EyeOff size={14} /> : <Eye size={14} />}
-                        </button>
-                        <button
-                          onClick={() => copyToClipboard(entry.password, `pass-${entry.id}`)}
-                          title="העתק"
-                        >
-                          <Copy size={14} />
-                          {copiedId === `pass-${entry.id}` && <span className="copied-badge">הועתק!</span>}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {entry.customFields && entry.customFields.length > 0 && (
-                  <div className="custom-fields-display">
-                    {entry.customFields.map((cf, i) => (
-                      <div key={i} className="vault-field">
-                        <label>
-                          <Key size={14} /> {cf.label || (cf.type === 'api' ? 'API Key' : 'שדה מותאם')}
-                        </label>
-                        <div className="vault-field-value">
-                          <span className={(cf.type === 'secret' || cf.type === 'api') && !visibleCustomFields[`${entry.id}-${i}`] ? 'password-hidden' : ''}>
-                            {(cf.type === 'secret' || cf.type === 'api') && !visibleCustomFields[`${entry.id}-${i}`]
-                              ? '••••••••••'
-                              : cf.value}
-                          </span>
-                          <div className="vault-field-actions">
-                            {(cf.type === 'secret' || cf.type === 'api') && (
-                              <button onClick={() => setVisibleCustomFields((prev) => ({ ...prev, [`${entry.id}-${i}`]: !prev[`${entry.id}-${i}`] }))}>
-                                {visibleCustomFields[`${entry.id}-${i}`] ? <EyeOff size={14} /> : <Eye size={14} />}
-                              </button>
-                            )}
-                            <button
-                              onClick={() => copyToClipboard(cf.value, `cf-${entry.id}-${i}`)}
-                              title="העתק"
-                            >
-                              <Copy size={14} />
-                              {copiedId === `cf-${entry.id}-${i}` && <span className="copied-badge">הועתק!</span>}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {entry.passwordHistory && entry.passwordHistory.length > 0 && (
-                  <div className="password-history-section">
-                    <button
-                      className="password-history-toggle"
-                      onClick={() => setExpandedHistory((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
-                    >
-                      <History size={14} />
-                      <span>היסטוריית סיסמאות ({entry.passwordHistory.length})</span>
-                      {expandedHistory[entry.id] ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                    </button>
-                    {expandedHistory[entry.id] && (
-                      <div className="password-history-list">
-                        {entry.passwordHistory.map((ph, i) => (
-                          <div key={i} className="password-history-item">
-                            <span className="password-history-date">
-                              {new Date(ph.changedAt).toLocaleDateString('he-IL')}
-                            </span>
-                            <span className="password-history-pw">{'••••••••'}</span>
-                            <button
-                              onClick={() => copyToClipboard(ph.password, `hist-${entry.id}-${i}`)}
-                              title="העתק"
-                            >
-                              <Copy size={12} />
-                              {copiedId === `hist-${entry.id}-${i}` && <span className="copied-badge">הועתק!</span>}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
                     )}
                   </div>
-                )}
+                  <div className="vault-card-actions">
+                    <button
+                      onClick={(e) => { e.stopPropagation(); toggleFavorite(entry.id); }}
+                      title={entry.favorite ? 'הסר ממועדפים' : 'הוסף למועדפים'}
+                      className={entry.favorite ? 'favorite-active' : ''}
+                    >
+                      <Star size={16} fill={entry.favorite ? '#f59e0b' : 'none'} stroke={entry.favorite ? '#f59e0b' : 'currentColor'} />
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); navigate(`/edit/${entry.id}`); }} title="ערוך">
+                      <Pencil size={16} />
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); handleDelete(entry.id, entry.title); }} title="מחק">
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </div>
 
-                {safeExternalUrl(entry.url) && (
-                  <a
-                    href={safeExternalUrl(entry.url)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="vault-link"
-                  >
-                    <ExternalLink size={14} /> פתח אתר
-                  </a>
-                )}
+                <div className="vault-card-body">
+                  {entry.username && (
+                    <span className="vault-card-summary-line">
+                      <User size={13} /> {entry.username}
+                    </span>
+                  )}
+                  <div className="vault-card-chips">
+                    {fields.length > 0 && (
+                      <span className="vault-card-chip">
+                        <List size={12} /> {fields.length} שדות
+                      </span>
+                    )}
+                    {attachmentCount > 0 && (
+                      <span className="vault-card-chip">
+                        <Paperclip size={12} /> {attachmentCount} קבצים
+                      </span>
+                    )}
+                    {isPasswordOld(entry) && (
+                      <span className="vault-card-chip vault-card-chip-warn">
+                        <AlertTriangle size={12} /> {getPasswordAgeDays(entry)} ימים
+                      </span>
+                    )}
+                  </div>
+
+                  {link && (
+                    <a
+                      href={link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="vault-link"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <ExternalLink size={14} /> פתח אתר
+                    </a>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+
+      {openEntry && (
+        <EntryDetail
+          entry={openEntry}
+          categoryLabel={categoryLabelOf(openEntry)}
+          folderName={folderNameOf(openEntry)}
+          locked={confirmDialog.open}
+          onClose={() => setOpenEntryId(null)}
+          onEdit={(id) => navigate(`/edit/${id}`)}
+          onDelete={(e) => handleDelete(e.id, e.title)}
+          onToggleFavorite={toggleFavorite}
+        />
       )}
 
       <ConfirmDialog

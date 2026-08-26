@@ -427,3 +427,165 @@ describe('changing the master password', () => {
     expect(harness.state.disk.get('vault.json')).toBe(before);
   }, TIMEOUT);
 });
+
+describe('several fields of the same kind', () => {
+  it('keeps every password and every address, and mirrors the first of each', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+
+    await user.click(screen.getAllByRole('button', { name: /הוסף סיסמה/ })[0]);
+    await user.type(await screen.findByPlaceholderText(/לדוגמה: Gmail/), 'Router');
+
+    await user.click(screen.getByRole('button', { name: 'הוסף שדה' }));
+    await user.click(screen.getByRole('button', { name: 'סיסמה' }));
+    await user.type(screen.getAllByPlaceholderText('הזן או חולל סיסמה')[0], 'admin-pass');
+
+    // The + on the row itself is what makes a second password reachable at all.
+    // The picker used to remove each field from its own menu the moment it was
+    // used, so one entry could never hold two of anything.
+    await user.click(screen.getAllByRole('button', { name: 'הוסף עוד סיסמה' })[0]);
+    await user.type(screen.getAllByPlaceholderText('הזן או חולל סיסמה')[1], 'wifi-pass');
+
+    await user.click(screen.getByRole('button', { name: 'הוסף שדה' }));
+    await user.click(screen.getByRole('button', { name: 'שם משתמש / אימייל' }));
+    await user.type(screen.getAllByPlaceholderText('user@example.com')[0], 'me@work.com');
+    await user.click(screen.getAllByRole('button', { name: 'הוסף עוד שם משתמש / אימייל' })[0]);
+    await user.type(screen.getAllByPlaceholderText('user@example.com')[1], 'me@home.com');
+
+    await user.click(submitButton(/הוסף לכספת/));
+    await screen.findByRole('heading', { name: 'Router' }, waitOpts);
+
+    const opened = await unlockVault(harness.state.disk.get('vault.json'), PASSWORD);
+    const stored = opened.data.entries[0];
+    expect(stored.fields.filter((f) => f.kind === 'password').map((f) => f.value))
+      .toEqual(['admin-pass', 'wifi-pass']);
+    expect(stored.fields.filter((f) => f.kind === 'username').map((f) => f.value))
+      .toEqual(['me@work.com', 'me@home.com']);
+
+    // The single-value keys the security dashboard, the search box and the
+    // import de-duplicator read still carry the first field of their kind.
+    expect(stored.password).toBe('admin-pass');
+    expect(stored.username).toBe('me@work.com');
+  }, TIMEOUT);
+
+  it('reopens an entry for editing with all its fields intact and none doubled', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+
+    await addEntry({
+      title: 'Legacy',
+      extra: [
+        ['סיסמה', 'הזן או חולל סיסמה', 'old-pass'],
+        ['שם משתמש / אימייל', 'user@example.com', 'old@example.com'],
+      ],
+    });
+    await screen.findByRole('heading', { name: 'Legacy' }, waitOpts);
+
+    // A saved entry carries both the field list and the legacy mirrors. Reading
+    // the two together would show every value twice in the form.
+    await user.click(screen.getByRole('button', { name: 'ערוך' }));
+    expect(await screen.findByDisplayValue('old-pass')).toBeTruthy();
+    expect(screen.getAllByPlaceholderText('הזן או חולל סיסמה')).toHaveLength(1);
+    expect(screen.getAllByPlaceholderText('user@example.com')).toHaveLength(1);
+  }, TIMEOUT);
+});
+
+describe('the floating entry view', () => {
+  it('opens on a card click instead of the edit form, and copies a value in one click', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    await addEntry({ title: 'Gmail', extra: [['סיסמה', 'הזן או חולל סיסמה', 'my-entry-password']] });
+    await screen.findByRole('heading', { name: 'Gmail' }, waitOpts);
+
+    await user.click(screen.getByRole('heading', { name: 'Gmail' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Clicking a card used to land straight in the edit form, with every stored
+    // value sitting in a text input one keystroke away from being changed.
+    expect(screen.queryByRole('button', { name: /שמור שינויים/ })).toBeNull();
+
+    await user.click(within(dialog).getAllByTitle('לחץ להעתקה')[0]);
+    expect(await navigator.clipboard.readText()).toBe('my-entry-password');
+    await within(dialog).findByText('הועתק!');
+  }, TIMEOUT);
+
+  it('keeps a secret masked until it is asked for', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    await addEntry({ title: 'Bank', extra: [['סיסמה', 'הזן או חולל סיסמה', 'v3ry-secret']] });
+    await screen.findByRole('heading', { name: 'Bank' }, waitOpts);
+
+    await user.click(screen.getByRole('heading', { name: 'Bank' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByText('v3ry-secret')).toBeNull();
+
+    await user.click(within(dialog).getByRole('button', { name: 'הצג' }));
+    expect(within(dialog).getByText('v3ry-secret')).toBeTruthy();
+  }, TIMEOUT);
+
+  it('closes on Escape', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    await addEntry({ title: 'Gmail' });
+    await screen.findByRole('heading', { name: 'Gmail' }, waitOpts);
+
+    await user.click(screen.getByRole('heading', { name: 'Gmail' }));
+    await screen.findByRole('dialog');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }, TIMEOUT);
+});
+
+describe('documents attached to an entry', () => {
+  const fakePdf = () => {
+    const bytes = Buffer.from('%PDF-1.7 fake contract');
+    return {
+      files: [{
+        name: 'contract.pdf',
+        mime: 'application/pdf',
+        size: bytes.length,
+        data: bytes.toString('base64'),
+      }],
+    };
+  };
+
+  const startEntryWithFiles = async (title) => {
+    await user.click(screen.getAllByRole('button', { name: /הוסף סיסמה/ })[0]);
+    await user.type(await screen.findByPlaceholderText(/לדוגמה: Gmail/), title);
+    await user.click(screen.getByRole('button', { name: 'הוסף שדה' }));
+    await user.click(screen.getByRole('button', { name: 'קבצים ומסמכים' }));
+    await user.click(screen.getByRole('button', { name: 'הוסף קובץ' }));
+  };
+
+  it('stores the document inside the encrypted vault and hands it back on request', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    harness.state.pickDocumentsResult = fakePdf();
+
+    await startEntryWithFiles('Lease');
+    await screen.findByText('contract.pdf');
+    await user.click(submitButton(/הוסף לכספת/));
+    await screen.findByRole('heading', { name: 'Lease' }, waitOpts);
+
+    // The document rides inside the encrypted envelope, which is what makes a
+    // backup — a plain copy of that one file — carry it to another machine.
+    const opened = await unlockVault(harness.state.disk.get('vault.json'), PASSWORD);
+    const [attachment] = opened.data.entries[0].attachments;
+    expect(attachment.name).toBe('contract.pdf');
+    expect(Buffer.from(attachment.data, 'base64').toString()).toBe('%PDF-1.7 fake contract');
+
+    await user.click(screen.getByRole('heading', { name: 'Lease' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'שמור את contract.pdf' }));
+    expect(harness.state.savedAttachments.get('contract.pdf').toString()).toBe('%PDF-1.7 fake contract');
+  }, TIMEOUT);
+
+  it('refuses a file that is too large instead of bloating every later save', async () => {
+    await createVaultThroughUi();
+    await finishRecoveryKeyStep();
+    harness.state.pickDocumentsResult = { error: 'too-large' };
+
+    await startEntryWithFiles('Huge');
+    await screen.findByText(/הקובץ גדול מדי/);
+  }, TIMEOUT);
+});

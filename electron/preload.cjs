@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Image picker
   pickImage: () => ipcRenderer.invoke('pick-image'),
 
+  // Document attachments (PDF / Word / text / images stored inside an entry)
+  pickDocuments: () => ipcRenderer.invoke('pick-documents'),
+  saveAttachment: (attachment) => ipcRenderer.invoke('attachment-save', attachment),
+
   // Recovery-key PDF
   saveRecoveryPdf: (recoveryKey) => ipcRenderer.invoke('recovery-pdf-save', recoveryKey),
   loadRecoveryPdf: () => ipcRenderer.invoke('recovery-pdf-load'),

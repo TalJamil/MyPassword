@@ -284,6 +284,109 @@ ipcMain.handle('pick-image', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Document attachments
+//
+// Files attached to an entry are stored inside the encrypted vault as base64,
+// so they travel with a backup and are never written to disk in the clear on
+// their own. The two costs of that are handled here: every attached byte is
+// re-encrypted on each later vault save, hence the per-file cap, and getting a
+// document back out has to be an explicit act by the user — `attachment-save`
+// only ever writes to a path chosen in a save dialog. Nothing here opens a
+// document in place, which would mean dropping a decrypted copy in the temp
+// directory for anything on the machine to read.
+// ---------------------------------------------------------------------------
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const DOCUMENT_MIME = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  odt: 'application/vnd.oasis.opendocument.text',
+  rtf: 'application/rtf',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  log: 'text/plain',
+  json: 'application/json',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+};
+
+ipcMain.handle('pick-documents', async () => {
+  const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+    title: 'בחר קבצים לצירוף',
+    filters: [
+      { name: 'מסמכים ותמונות', extensions: Object.keys(DOCUMENT_MIME) },
+      { name: 'מסמכים', extensions: ['pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'csv', 'xls', 'xlsx'] },
+      { name: 'תמונות', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] },
+    ],
+    properties: ['openFile', 'multiSelections'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+
+  const files = [];
+  for (const filePath of result.filePaths) {
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    const mime = DOCUMENT_MIME[ext];
+    // The extension list is the gate rather than whatever MIME the OS reports:
+    // Windows hands back an empty type for .docx often enough that trusting it
+    // would reject ordinary Word documents. SVG is deliberately absent — it is a
+    // script-bearing document, and attachments get previewed.
+    if (!mime) return { error: 'unsupported' };
+
+    let stat;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      return { error: 'read-failed' };
+    }
+    if (stat.size > MAX_ATTACHMENT_BYTES) return { error: 'too-large' };
+
+    try {
+      files.push({
+        name: path.basename(filePath),
+        mime,
+        size: stat.size,
+        data: fs.readFileSync(filePath).toString('base64'),
+      });
+    } catch {
+      return { error: 'read-failed' };
+    }
+  }
+  return { files };
+});
+
+ipcMain.handle('attachment-save', async (_event, attachment) => {
+  if (!attachment || typeof attachment.data !== 'string' || typeof attachment.name !== 'string') {
+    return { ok: false, error: 'read-failed' };
+  }
+  // `basename` strips any directory part the stored name might carry, so a file
+  // carrying a relative path in the vault cannot steer the dialog elsewhere.
+  const suggested = path.basename(attachment.name) || 'attachment';
+  const ext = path.extname(suggested).slice(1).toLowerCase();
+
+  const result = await dialog.showSaveDialog(mainWindow ?? undefined, {
+    title: 'שמור קובץ מצורף',
+    defaultPath: path.join(app.getPath('documents'), suggested),
+    filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [],
+    properties: ['createDirectory', 'showOverwriteConfirmation'],
+  });
+  if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+
+  try {
+    fs.writeFileSync(result.filePath, Buffer.from(attachment.data, 'base64'));
+    return { ok: true, filePath: result.filePath };
+  } catch (err) {
+    return { ok: false, error: 'write-failed', detail: String(err && err.message) };
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Recovery-key PDF
 // ---------------------------------------------------------------------------
 const PDF_FILTERS = [{ name: 'PDF', extensions: ['pdf'] }];
