@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useVault, DEFAULT_CATEGORIES } from '../context/VaultContext';
+import { useVault } from '../context/VaultContext';
 import { generatePassword, getPasswordStrength } from '../utils/passwordGenerator';
 import { pickImageDataUrl, IMAGE_PICKER_ERRORS } from '../utils/imagePicker';
 import {
@@ -55,11 +55,13 @@ export default function AddEntry() {
   const { entries, folders, customCategories, addEntry, updateEntry, addCustomCategory } = useVault();
   const isEdit = Boolean(id);
 
-  // The default categories are seeded into the vault at setup, so they arrive
-  // here through `customCategories` already. Listing a hardcoded copy alongside
-  // them (as this form used to) rendered every default category twice, with
-  // duplicate React keys and two identical-looking options per category.
-  const categoryOptions = customCategories.length > 0 ? customCategories : DEFAULT_CATEGORIES;
+  // The options are the vault's own categories and nothing else. The defaults
+  // are seeded into the vault (at setup, or on unlock for a vault old enough to
+  // predate the field), so they arrive through `customCategories` already —
+  // listing a hardcoded copy as well showed every default twice, and falling
+  // back to one when the stored list was empty made deleting a category
+  // impossible, because the options never came from the vault at all.
+  const categoryOptions = customCategories;
 
   const [form, setForm] = useState({
     title: '',

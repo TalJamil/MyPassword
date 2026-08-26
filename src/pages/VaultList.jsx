@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useVault, DEFAULT_CATEGORIES } from '../context/VaultContext';
+import { useVault } from '../context/VaultContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EntryDetail from '../components/EntryDetail';
@@ -60,7 +60,11 @@ export default function VaultList() {
     return entry.password && getPasswordAgeDays(entry) >= PASSWORD_AGE_WARNING_DAYS;
   };
 
-  const allCategories = customCategories.length > 0 ? customCategories : DEFAULT_CATEGORIES;
+  // No hardcoded fallback: the chips are exactly what the vault stores. A vault
+  // with no category list is seeded on unlock instead, because falling back to a
+  // constant here made deleting a category impossible — the list on screen never
+  // came from the vault, so removing an item from it changed nothing.
+  const allCategories = customCategories;
 
   // An entry can now carry any number of fields, so searching only the three
   // legacy columns would miss the second email address the user just added.

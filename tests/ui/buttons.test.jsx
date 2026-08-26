@@ -60,8 +60,12 @@ const LEGACY_ENTRY = {
 
 // Puts a real encrypted vault on the mock disk and opens it through the login
 // screen, so the entry arrives the way a user's own vault does.
-async function openVaultContaining(entries) {
-  const created = await createVault(PASSWORD, {
+//
+// `vaultData` overrides the whole payload — used to write a vault with no
+// `customCategories` key at all, which is what every vault created before that
+// field existed looks like on disk.
+async function openVaultContaining(entries, vaultData) {
+  const created = await createVault(PASSWORD, vaultData ?? {
     entries,
     folders: [],
     customCategories: [...DEFAULT_CATEGORIES],
@@ -274,5 +278,66 @@ describe('toggles elsewhere in the app', () => {
 
     await user.click(await screen.findByRole('button', { name: /סיסמאות חלשות/ }));
     expect(await screen.findByText(/אינן חזקות מספיק/, {}, waitOpts)).toBeTruthy();
+  }, TIMEOUT);
+});
+
+describe('deleting a category', () => {
+  // A vault written before `customCategories` existed. Both screens rendered a
+  // hardcoded DEFAULT_CATEGORIES fallback whenever the stored list was empty, so
+  // the chips on screen came from a constant and the delete filtered an empty
+  // array — the confirmation appeared, the vault was rewritten, and the category
+  // was still there.
+  const legacyVaultWithoutCategories = () => ({
+    entries: [LEGACY_ENTRY],
+    folders: [],
+  });
+
+  // "מחק" is also the title of the delete button on every card, so the one in
+  // the prompt has to be reached through the dialog itself.
+  const deleteCategory = async (label) => {
+    await user.click(within(screen.getByRole('button', { name: label }).parentElement)
+      .getByTitle('מחק קטגוריה'));
+    const prompt = await screen.findByRole('dialog');
+    await user.click(within(prompt).getByRole('button', { name: 'מחק' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: label })).toBeNull(), waitOpts);
+  };
+
+  it('removes it for good from a vault that predates stored categories', async () => {
+    await openVaultContaining(null, legacyVaultWithoutCategories());
+
+    expect(screen.getByRole('button', { name: 'אימייל' })).toBeTruthy();
+
+    await deleteCategory('אימייל');
+
+    // The others are untouched.
+    expect(screen.getByRole('button', { name: 'אתרים' })).toBeTruthy();
+  }, TIMEOUT);
+
+  it('stays deleted after locking and unlocking', async () => {
+    await openVaultContaining(null, legacyVaultWithoutCategories());
+
+    await deleteCategory('אימייל');
+
+    await user.click(screen.getByRole('button', { name: /נעל כספת/ }));
+    await screen.findByText('הזן את הסיסמה הראשית שלך', {}, waitOpts);
+    await user.type(screen.getByPlaceholderText('סיסמה ראשית'), PASSWORD);
+    await user.click(screen.getAllByRole('button', { name: 'פתח כספת' }).find((b) => b.closest('form')));
+    await screen.findByRole('heading', { name: 'הסיסמאות שלי' }, waitOpts);
+
+    // Re-seeding on every load would bring it straight back.
+    expect(screen.queryByRole('button', { name: 'אימייל' })).toBeNull();
+  }, TIMEOUT);
+
+  it('does not resurrect the defaults once every category is gone', async () => {
+    await openVaultContaining(null, legacyVaultWithoutCategories());
+
+    for (const label of ['אתרים', 'אפליקציות', 'אימייל', 'פיננסי', 'API', 'אחר']) {
+      await deleteCategory(label);
+    }
+
+    // An empty stored list means the user emptied it, not that the vault has
+    // none yet — the difference the fallback used to erase.
+    expect(screen.getByRole('button', { name: 'הכל' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'אתרים' })).toBeNull();
   }, TIMEOUT);
 });

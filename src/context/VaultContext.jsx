@@ -49,6 +49,25 @@ const EMPTY_VAULT = { entries: [], folders: [], customCategories: [] };
 
 const normalizeLoadedData = normalizeVaultData;
 
+// Reading the user's own vault off disk.
+//
+// A vault written before `customCategories` existed carries no such key, and the
+// screens used to paper over that by rendering a hardcoded DEFAULT_CATEGORIES
+// list whenever the stored one was empty. That made deleting a category
+// impossible on those vaults: the chips on screen came from a constant, so
+// filtering the (empty) stored array removed nothing and the category came
+// straight back.
+//
+// Seeding here instead means the list on screen is always the list in the vault.
+// The distinction that matters is absent vs. empty — an empty array is a user
+// who deleted every category, and re-seeding that would resurrect all six on the
+// next unlock. Only a missing key gets the defaults.
+function normalizeOwnVault(data) {
+  const normalized = normalizeVaultData(data);
+  if (Array.isArray(data?.customCategories)) return normalized;
+  return { ...normalized, customCategories: [...DEFAULT_CATEGORIES] };
+}
+
 export function VaultProvider({ children }) {
   const [entries, setEntries] = useState([]);
   const [folders, setFolders] = useState([]);
@@ -232,7 +251,7 @@ export function VaultProvider({ children }) {
       const raw = await storage.read();
       if (!raw) throw new Error('לא נמצא כספת');
       const result = await unlockVault(raw, password);
-      const data = normalizeLoadedData(result.data);
+      const data = normalizeOwnVault(result.data);
 
       if (result.migrated) {
         // Legacy vault: upgrade to the new envelope format right now, with a
@@ -279,7 +298,7 @@ export function VaultProvider({ children }) {
       const raw = await storage.read();
       if (!raw) throw new Error('לא נמצא כספת');
       const result = await recoverVaultWithKey(raw, recKeyInput);
-      const data = normalizeLoadedData(result.data);
+      const data = normalizeOwnVault(result.data);
       const dek = result.dek ?? crypto.getRandomValues(new Uint8Array(32));
       const rewrapped = await rewrapVault(dek, data, newPassword);
       pendingSession.current = { dek, wraps: rewrapped.wraps, data, serialized: rewrapped.serialized };
