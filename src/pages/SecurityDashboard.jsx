@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useVault } from '../context/VaultContext';
 import { useNavigate } from 'react-router-dom';
 import { getPasswordStrength } from '../utils/passwordGenerator';
+import { PASSWORD_AGE_WARNING_DAYS, isPasswordOld, passwordAgeDays } from '../utils/passwordAge';
 import {
   Shield,
   ShieldAlert,
@@ -17,8 +18,6 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-
-const PASSWORD_AGE_WARNING_DAYS = 90;
 
 export default function SecurityDashboard() {
   const { entries } = useVault();
@@ -45,12 +44,7 @@ export default function SecurityDashboard() {
     const duplicates = duplicateGroups.flat();
 
     // Old passwords (>90 days)
-    const old = withPasswords.filter((e) => {
-      const lastChanged = e.updatedAt || e.createdAt;
-      if (!lastChanged) return false;
-      const days = Math.floor((Date.now() - lastChanged) / (1000 * 60 * 60 * 24));
-      return days >= PASSWORD_AGE_WARNING_DAYS;
-    });
+    const old = withPasswords.filter((e) => isPasswordOld(e));
 
     // Calculate overall score (0-100)
     const total = withPasswords.length;
@@ -85,12 +79,6 @@ export default function SecurityDashboard() {
 
   const toggleSection = (section) => {
     setExpandedSection((prev) => prev === section ? null : section);
-  };
-
-  const getAgeDays = (entry) => {
-    const lastChanged = entry.updatedAt || entry.createdAt;
-    if (!lastChanged) return 0;
-    return Math.floor((Date.now() - lastChanged) / (1000 * 60 * 60 * 24));
   };
 
   const scoreColor = getScoreColor(analysis.score);
@@ -268,7 +256,7 @@ export default function SecurityDashboard() {
               <div className="security-detail-info">
                 <span className="security-detail-title">{entry.title}</span>
                 <span className="security-detail-subtitle">
-                  <Clock size={12} /> {getAgeDays(entry)} ימים
+                  <Clock size={12} /> {passwordAgeDays(entry)} ימים
                 </span>
               </div>
               <button className="btn btn-ghost btn-ghost-sm" onClick={() => navigate(`/edit/${entry.id}`)}>

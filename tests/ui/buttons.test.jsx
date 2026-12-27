@@ -341,3 +341,18 @@ describe('deleting a category', () => {
     expect(screen.queryByRole('button', { name: 'אתרים' })).toBeNull();
   }, TIMEOUT);
 });
+
+describe('the old-password warning', () => {
+  it('survives an edit that does not touch the password', async () => {
+    const DAY = 1000 * 60 * 60 * 24;
+    // The reported state: created long ago, then only a note was edited today.
+    await openVaultContaining([{
+      ...LEGACY_ENTRY,
+      createdAt: Date.now() - 200 * DAY,
+      updatedAt: Date.now(),
+      passwordHistory: [],
+    }]);
+
+    expect(screen.getByTitle('הסיסמה לא שונתה 200 ימים')).toBeTruthy();
+  }, TIMEOUT);
+});

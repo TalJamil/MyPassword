@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useVault } from '../context/VaultContext';
+import { isPasswordOld, passwordAgeDays } from '../utils/passwordAge';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EntryDetail from '../components/EntryDetail';
@@ -47,18 +48,6 @@ export default function VaultList() {
   const [newCategoryName, setNewCategoryName] = useState('');
   const [draggedEntryId, setDraggedEntryId] = useState(null);
   const [openEntryId, setOpenEntryId] = useState(null);
-
-  const PASSWORD_AGE_WARNING_DAYS = 90;
-
-  const getPasswordAgeDays = (entry) => {
-    const lastChanged = entry.updatedAt || entry.createdAt;
-    if (!lastChanged) return 0;
-    return Math.floor((Date.now() - lastChanged) / (1000 * 60 * 60 * 24));
-  };
-
-  const isPasswordOld = (entry) => {
-    return entry.password && getPasswordAgeDays(entry) >= PASSWORD_AGE_WARNING_DAYS;
-  };
 
   // No hardcoded fallback: the chips are exactly what the vault stores. A vault
   // with no category list is seeded on unlock instead, because falling back to a
@@ -302,7 +291,7 @@ export default function VaultList() {
                     <h3>
                       {entry.title}
                       {isPasswordOld(entry) && (
-                        <span className="password-age-badge" title={`הסיסמה לא שונתה ${getPasswordAgeDays(entry)} ימים`}>
+                        <span className="password-age-badge" title={`הסיסמה לא שונתה ${passwordAgeDays(entry)} ימים`}>
                           <AlertTriangle size={13} />
                         </span>
                       )}
@@ -350,7 +339,7 @@ export default function VaultList() {
                     )}
                     {isPasswordOld(entry) && (
                       <span className="vault-card-chip vault-card-chip-warn">
-                        <AlertTriangle size={12} /> {getPasswordAgeDays(entry)} ימים
+                        <AlertTriangle size={12} /> {passwordAgeDays(entry)} ימים
                       </span>
                     )}
                   </div>
