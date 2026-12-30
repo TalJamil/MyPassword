@@ -22,7 +22,7 @@ function FolderIconDisplay({ icon, size = 22 }) {
   return <span className="sidebar-folder-icon">{icon || '📁'}</span>;
 }
 
-export default function Sidebar() {
+export default function Sidebar({ open = false }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { lock, entries, folders, addFolder, updateFolder, deleteFolder, moveEntryToFolder, reorderFolders, reorderCategories, customCategories } = useVault();
@@ -155,7 +155,7 @@ export default function Sidebar() {
   };
 
   return (
-    <aside className="sidebar">
+    <aside id="app-sidebar" className={`sidebar ${open ? 'open' : ''}`}>
       <div className="sidebar-header">
         <KeyRound size={28} />
         <div>

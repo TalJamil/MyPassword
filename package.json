@@ -1,6 +1,6 @@
 {
   "name": "mypassword",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "Personal Password Manager",
   "main": "electron/main.cjs",
   "author": "MyPassword",

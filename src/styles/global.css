@@ -627,7 +627,7 @@ select.input {
 
 .vault-header h1 {
   font-size: 24px;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .search-box {
@@ -813,7 +813,7 @@ select.input {
    ============================ */
 .vault-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -3206,4 +3206,174 @@ select.input {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
+}
+
+/* ============================
+   Responsive layout
+
+   Three widths: the full layout, a drawer instead of the fixed sidebar (860px
+   and down), and a single stacked column (560px and down).
+   ============================ */
+.sidebar {
+  flex-shrink: 0;
+}
+
+/* Many folders, or a short window, must not push the footer out of reach. */
+.sidebar-nav {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.app-main {
+  min-width: 0;
+}
+
+.vault-header-folder-icon,
+.vault-header-folder-img,
+.vault-card-summary-line svg,
+.detail-chip svg {
+  flex-shrink: 0;
+}
+
+.vault-card,
+.vault-card-body {
+  min-width: 0;
+}
+
+.vault-card-info h3,
+.vault-header h1,
+.vault-card-summary-line,
+.detail-header-text h2,
+.detail-chip,
+.security-detail-info {
+  overflow-wrap: anywhere;
+}
+
+.titlebar-menu-btn {
+  display: none;
+  padding: 8px 10px;
+  -webkit-app-region: no-drag;
+}
+
+/* Touch screens have no hover, so what hover reveals is always shown. */
+@media (hover: none) {
+  .category-chip-delete,
+  .sidebar-folder-actions {
+    display: flex;
+  }
+}
+
+@media (max-width: 860px) {
+  .titlebar-menu-btn {
+    display: flex;
+  }
+
+  /* Slides with `right` rather than a transform: a transformed ancestor would
+     trap the confirm dialog, which is fixed, inside the drawer. */
+  .sidebar {
+    position: fixed;
+    top: var(--titlebar-height);
+    bottom: 0;
+    right: calc(-1 * var(--sidebar-width));
+    width: var(--sidebar-width);
+    max-width: 85vw;
+    z-index: 900;
+    visibility: hidden;
+    transition: right 0.2s ease, visibility 0.2s;
+  }
+
+  .sidebar.open {
+    right: 0;
+    visibility: visible;
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.4);
+  }
+
+  .sidebar-backdrop {
+    position: fixed;
+    inset: var(--titlebar-height) 0 0 0;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 890;
+  }
+
+  .app-main {
+    padding: 20px;
+  }
+
+  .search-box {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .app-main {
+    padding: 16px 12px;
+  }
+
+  .vault-card {
+    padding: 14px;
+  }
+
+  .page-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 20px;
+  }
+
+  .page-header h1,
+  .vault-header h1,
+  .generator-page h1 {
+    font-size: 20px;
+  }
+
+  .auth-card {
+    padding: 28px 20px;
+  }
+
+  .confirm-dialog {
+    padding: 28px 20px 20px;
+  }
+
+  .generator-card,
+  .security-detail-list {
+    padding: 16px;
+  }
+
+  .option-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .security-overview {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .security-detail-item {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .detail-overlay {
+    padding: 8px;
+  }
+
+  .detail-footer {
+    flex-wrap: wrap;
+  }
+
+  .detail-footer-spacer {
+    display: none;
+  }
+
+  .detail-footer .btn {
+    flex: 1 1 40%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
 }

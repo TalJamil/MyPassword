@@ -368,6 +368,155 @@ async function testQrScan(tmpDir) {
 }
 
 // ---------------------------------------------------------------------------
+// Every screen at every window size
+//
+// Another thing only a real layout engine can see: content wider than the
+// window. The vault is filled with long unbroken values, since those are what
+// push a layout sideways.
+// ---------------------------------------------------------------------------
+async function testResponsiveLayout() {
+  section('Responsive layout (real Chromium, every screen)');
+
+  const { createVault } = await import(pathToFileURL(path.join(ROOT, 'src', 'utils', 'crypto.js')).href);
+  const PASSWORD = 'responsive-check-1';
+  const long = 'averylongunbrokenvalue'.repeat(5);
+  const old = Date.now() - 400 * 24 * 60 * 60 * 1000;
+  const entry = (id, title) => ({
+    id, title, category: 'website', folderId: 'f1', favorite: true, createdAt: old, updatedAt: old,
+    username: `${long}@example.com`, password: '123456', url: `https://${long}.example.com`,
+    fields: [
+      { id: 'a', kind: 'username', label: '', value: `${long}@example.com` },
+      { id: 'b', kind: 'password', label: '', value: '123456' },
+      { id: 'c', kind: 'totp', label: '', value: 'JBSWY3DPEHPK3PXP' },
+      { id: 'd', kind: 'url', label: '', value: `https://${long}.example.com` },
+    ],
+  });
+  const { serialized } = await createVault(PASSWORD, {
+    entries: [entry('1', 'GitHub'), entry('2', long)],
+    folders: Array.from({ length: 15 }, (_, i) => ({ id: `f${i + 1}`, name: i ? `תיקייה ${i}` : long, icon: '📁' })),
+    customCategories: ['אתרים', 'אפליקציות', 'אימייל', 'פיננסי'].map((label, i) => ({ key: i ? `c${i}` : 'website', label })),
+  });
+
+  ipcMain.handle('vault-read', async () => serialized);
+  ipcMain.handle('vault-write', async () => true);
+  ipcMain.handle('vault-exists', async () => true);
+
+  const win = new BrowserWindow({
+    show: false,
+    useContentSize: true,
+    webPreferences: {
+      preload: path.join(ROOT, 'electron', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      devTools: false,
+      // A hidden window barely paints, which leaves transitions stuck halfway.
+      offscreen: true,
+    },
+  });
+  const run = (code) => win.webContents.executeJavaScript(code);
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const shots = process.env.LAYOUT_SHOTS;
+
+  await win.loadURL(pathToFileURL(DIST_INDEX).href);
+  await pause(800);
+  await run(`(() => {
+    const el = document.querySelector('input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(PASSWORD)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('form button[type=submit], form .btn-primary').click();
+  })()`);
+  for (let i = 0; i < 40 && !(await run("!!document.querySelector('.vault-card')")); i++) await pause(250);
+  check('the test vault opens', await run("!!document.querySelector('.vault-card')"));
+
+  // Everything visible has to be inside the window horizontally.
+  const findOverflow = `(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('#root *')) {
+      const style = getComputedStyle(el);
+      if (style.visibility === 'hidden' || el.closest('svg')) continue;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      if (rect.left < -1 || rect.right > innerWidth + 1) out.push(String(el.className || el.tagName));
+    }
+    const main = document.querySelector('.app-main');
+    if (main.scrollWidth > main.clientWidth + 1) out.push('main scrolls sideways');
+    return [...new Set(out)].slice(0, 6);
+  })()`;
+
+  const click = (sel) => `document.querySelector(${JSON.stringify(sel)}).click()`;
+  const screens = [
+    ['list', '/', null],
+    ['folder', '/?folder=f1', null],
+    ['entry view', '/', click('.vault-card')],
+    ['delete dialog', '/', click('.vault-card-actions button:last-child')],
+    ['add', '/add', click('.add-field-btn')],
+    ['edit', '/edit/2', null],
+    ['generator', '/generator', null],
+    ['security', '/security', "document.querySelectorAll('.security-stat-card').forEach((c) => c.click())"],
+    ['change password', '/change-password', null],
+    ['backup', '/backup', null],
+  ];
+
+  for (const [width, height] of [[360, 480], [480, 700], [700, 600], [880, 600], [1000, 700], [1920, 1080]]) {
+    win.setContentSize(width, height);
+    await pause(150);
+    const actual = await run('innerWidth');
+    const bad = [];
+    for (const [name, route, action] of screens) {
+      // A detour through another route closes whatever the last screen opened.
+      await run(`location.hash = '${route === '/generator' ? '/backup' : '/generator'}'`);
+      await pause(40);
+      await run(`location.hash = ${JSON.stringify(route)}`);
+      await pause(80);
+      if (action) await run(`{ ${action} }; 1`);
+      await pause(350);
+      const overflow = await run(findOverflow);
+      if (overflow.length) bad.push(`${name}: ${overflow.join(', ')}`);
+      if (shots) fs.writeFileSync(path.join(shots, `${width}-${name}.png`), (await win.webContents.capturePage()).toPNG());
+    }
+    // Display scaling can round the window by a pixel or two.
+    check(`all ${screens.length} screens fit a ${width}x${height} window`, Math.abs(actual - width) <= 4 && bad.length === 0,
+      `innerWidth ${actual}; ${bad.join(' | ')}`);
+  }
+
+  // The drawer: shut by default, opens from the title bar, every item in it can
+  // be reached, and it gets out of the way after navigating.
+  win.setContentSize(360, 480);
+  await run("location.hash = '/'");
+  await pause(400);
+  const shown = "getComputedStyle(document.querySelector('.sidebar')).visibility === 'visible'";
+  check('the sidebar is out of the way in a narrow window', !(await run(shown)));
+  await run(click('.titlebar-menu-btn'));
+  await pause(400);
+  if (shots) fs.writeFileSync(path.join(shots, '360-menu.png'), (await win.webContents.capturePage()).toPNG());
+  check('the menu button opens it', await run(shown));
+  const reach = await run(`(() => {
+    const nav = document.querySelector('.sidebar-nav');
+    const bad = [];
+    for (const el of document.querySelectorAll('.sidebar .sidebar-item')) {
+      el.scrollIntoView({ block: 'nearest' });
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!top || !el.contains(top)) bad.push(el.textContent);
+    }
+    return { bad, scrolls: nav.scrollHeight > nav.clientHeight };
+  })()`);
+  check('every menu item can be reached with 15 folders in a short window',
+    reach.scrolls && reach.bad.length === 0, JSON.stringify(reach));
+  await run("[...document.querySelectorAll('.sidebar-item')].find((b) => b.textContent.includes('מחולל')).click()");
+  await pause(400);
+  check('choosing a screen closes the menu', !(await run(shown)) && (await run('location.hash')) === '#/generator');
+  win.setContentSize(1000, 700);
+  await pause(400);
+  check('a wide window shows the sidebar and no menu button',
+    (await run(shown)) && (await run("getComputedStyle(document.querySelector('.titlebar-menu-btn')).display")) === 'none');
+
+  if (!win.isDestroyed()) win.destroy();
+  for (const channel of ['vault-read', 'vault-write', 'vault-exists']) ipcMain.removeHandler(channel);
+}
+
+// ---------------------------------------------------------------------------
 // 5. Auth screen layout at the smallest window the app allows
 //
 // jsdom has no layout engine, so no vitest can see this class of bug — and it
@@ -397,8 +546,8 @@ async function testAuthScreenLayout(tmpDir) {
   // the window, and therefore the case that has to work.
   const win = new BrowserWindow({
     show: false,
-    width: 800,
-    height: 600,
+    width: 360,
+    height: 480,
     webPreferences: {
       preload: path.join(ROOT, 'electron', 'preload.cjs'),
       contextIsolation: true,
@@ -592,6 +741,7 @@ app.whenReady().then(async () => {
     // next file:// navigation in the same process.
     await testPackagedRenderer(tmpDir);
     await testAuthScreenLayout(tmpDir);
+    await testResponsiveLayout();
     await testHardening();
     await testClipboard(tmpDir);
     await testQrScan(tmpDir);

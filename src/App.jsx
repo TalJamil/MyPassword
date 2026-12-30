@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useState } from 'react';
+import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AlertTriangle, X } from 'lucide-react';
 import TitleBar from './components/TitleBar';
 import Sidebar from './components/Sidebar';
@@ -17,7 +17,7 @@ import { VaultProvider, useVault } from './context/VaultContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 
-function AppContent() {
+function AppContent({ menuOpen, onCloseMenu }) {
   const {
     isUnlocked,
     isNewUser,
@@ -28,6 +28,21 @@ function AppContent() {
     dismissSaveError,
   } = useVault();
   const [showRecovery, setShowRecovery] = useState(false);
+  const location = useLocation();
+
+  // The drawer has done its job once it took the user somewhere, and it must
+  // not still be open when the vault is unlocked again.
+  useEffect(() => { onCloseMenu(); }, [location, isUnlocked, onCloseMenu]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onKey = (e) => {
+      // Inside a text box Escape cancels the folder being named.
+      if (e.key === 'Escape' && e.target.tagName !== 'INPUT') onCloseMenu();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen, onCloseMenu]);
 
   if (loading) {
     return (
@@ -49,7 +64,8 @@ function AppContent() {
 
   return (
     <div className="app-layout">
-      <Sidebar />
+      <Sidebar open={menuOpen} />
+      {menuOpen && <div className="sidebar-backdrop" onClick={onCloseMenu} />}
       <main className="app-main">
         {/* A failed write means the vault on disk no longer matches what the user
             just did. That is the one failure in this app that must never be
@@ -79,13 +95,16 @@ function AppContent() {
 }
 
 export default function App() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+
   return (
     <ThemeProvider>
       <VaultProvider>
         <ToastProvider>
           <Router>
-            <TitleBar />
-            <AppContent />
+            <TitleBar menuOpen={menuOpen} onToggleMenu={() => setMenuOpen((open) => !open)} />
+            <AppContent menuOpen={menuOpen} onCloseMenu={closeMenu} />
           </Router>
         </ToastProvider>
       </VaultProvider>
