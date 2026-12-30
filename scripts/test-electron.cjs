@@ -22,6 +22,8 @@ const {
   formatRecoveryKey,
 } = require('../electron/recoveryPdf.cjs');
 
+const { scanImageFile } = require('../electron/qrScan.cjs');
+
 const ROOT = path.resolve(__dirname, '..');
 const DIST_INDEX = path.join(ROOT, 'dist', 'index.html');
 
@@ -348,6 +350,24 @@ function testAtomicWrites(tmpDir) {
 }
 
 // ---------------------------------------------------------------------------
+// 2FA QR codes, decoded from real images
+// ---------------------------------------------------------------------------
+async function testQrScan(tmpDir) {
+  section('2FA QR scanning (real images)');
+  const fixtures = path.join(ROOT, 'tests', 'fixtures');
+
+  const found = await scanImageFile(path.join(fixtures, 'totp-qr.png'));
+  check('a 2FA QR code is read', String(found.text).startsWith('otpauth://totp/GitHub'), JSON.stringify(found));
+  const other = await scanImageFile(path.join(fixtures, 'other-qr.png'));
+  check('any other QR code is refused without leaking its text',
+    other.error === 'not-2fa' && !JSON.stringify(other).includes('example.com'), JSON.stringify(other));
+  const none = await scanImageFile(path.join(ROOT, 'electron', 'icon.png'));
+  check('an image with no QR code says so', none.error === 'no-qr', JSON.stringify(none));
+  const missing = await scanImageFile(path.join(tmpDir, 'missing.png'));
+  check('an unreadable image says so', missing.error === 'read-failed', JSON.stringify(missing));
+}
+
+// ---------------------------------------------------------------------------
 // 5. Auth screen layout at the smallest window the app allows
 //
 // jsdom has no layout engine, so no vitest can see this class of bug — and it
@@ -574,6 +594,7 @@ app.whenReady().then(async () => {
     await testAuthScreenLayout(tmpDir);
     await testHardening();
     await testClipboard(tmpDir);
+    await testQrScan(tmpDir);
     testAtomicWrites(tmpDir);
     await testRecoveryPdf(tmpDir);
   } catch (err) {

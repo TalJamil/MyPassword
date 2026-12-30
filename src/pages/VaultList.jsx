@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   Paperclip,
   List,
+  ShieldCheck,
 } from 'lucide-react';
 
 const CATEGORY_ICONS = {
@@ -330,6 +331,11 @@ export default function VaultList() {
                     {fields.length > 0 && (
                       <span className="vault-card-chip">
                         <List size={12} /> {fields.length} שדות
+                      </span>
+                    )}
+                    {fields.some((f) => f.kind === 'totp') && (
+                      <span className="vault-card-chip">
+                        <ShieldCheck size={12} /> 2FA
                       </span>
                     )}
                     {attachmentCount > 0 && (

@@ -50,6 +50,8 @@ export function installElectronApiMock({ failWrites = false } = {}) {
 
     pickImage: vi.fn(async () => state.pickImageResult),
 
+    scanQr: vi.fn(async () => state.scanQrResult ?? { canceled: true }),
+
     // The renderer copies through the main process, not navigator.clipboard —
     // the packaged app denies clipboard-sanitized-write, so the web API is not
     // available to it. Going through this mock is what makes the UI tests

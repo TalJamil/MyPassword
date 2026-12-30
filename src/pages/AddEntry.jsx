@@ -11,6 +11,9 @@ import {
   toFieldList,
   fieldsToEntryShape,
 } from '../utils/entryFields';
+import { parseTotp, TOTP_ERRORS } from '../utils/totp';
+import { scanTotpQr } from '../utils/qrScan';
+import TotpCode from '../components/TotpCode';
 import {
   ATTACHMENT_ERRORS,
   attachmentKind,
@@ -22,7 +25,7 @@ import {
 } from '../utils/attachments';
 import {
   Save, Shuffle, Eye, EyeOff, ArrowRight, ImagePlus, X, Plus,
-  Paperclip, FileText, FileType2, Image as ImageIcon, File,
+  Paperclip, FileText, FileType2, Image as ImageIcon, File, ScanQrCode,
 } from 'lucide-react';
 
 // Sentinel for "define a new category inline". It is not a stored category key,
@@ -77,6 +80,8 @@ export default function AddEntry() {
   const [revealed, setRevealed] = useState({});
   const [iconError, setIconError] = useState('');
   const [attachmentError, setAttachmentError] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState({ id: null, message: '' });
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
   const hydratedFor = useRef(null);
@@ -146,6 +151,17 @@ export default function AddEntry() {
     setRevealed((prev) => ({ ...prev, [fieldId]: true }));
   };
 
+  // Fills the same field the manual key goes into. A failed scan leaves
+  // whatever is already there alone.
+  const handleScanQr = async (fieldId, source) => {
+    setScanError({ id: null, message: '' });
+    setScanning(true);
+    const result = await scanTotpQr(source);
+    setScanning(false);
+    if (result.value) patchField(fieldId, { value: result.value });
+    else if (result.error) setScanError({ id: fieldId, message: result.error });
+  };
+
   // ---- Sections ----
   const addSection = (key) => {
     setVisibleSections((prev) => new Set([...prev, key]));
@@ -202,6 +218,13 @@ export default function AddEntry() {
     e.preventDefault();
     if (saving) return;
 
+    // A key that cannot produce codes is worth stopping for: saved silently, it
+    // would only be discovered at the next login, when it is too late to fix.
+    if (form.fields.some((f) => f.kind === 'totp' && f.value.trim() && parseTotp(f.value).error)) {
+      setSubmitError('מפתח ה-2FA אינו תקין. תקן או הסר אותו כדי לשמור.');
+      return;
+    }
+
     let category = form.category;
     if (visibleSections.has('category') && category === NEW_CATEGORY) {
       if (!customCategoryName.trim()) return;
@@ -246,6 +269,7 @@ export default function AddEntry() {
     const info = fieldKindInfo(field.kind);
     const secret = isSecretKind(field.kind);
     const shown = Boolean(revealed[field.id]);
+    const totpError = field.kind === 'totp' && field.value.trim() ? parseTotp(field.value).error : null;
     const strength = field.kind === 'password' ? getPasswordStrength(field.value) : null;
 
     return (
@@ -280,6 +304,22 @@ export default function AddEntry() {
             </button>
           </div>
         </div>
+
+        {field.kind === 'totp' && (
+          <div className="totp-scan">
+            <button type="button" className="btn btn-ghost btn-ghost-sm" disabled={scanning} onClick={() => handleScanQr(field.id, 'screen')}>
+              <ScanQrCode size={16} />
+              {scanning ? 'סורק...' : 'סרוק QR מהמסך'}
+            </button>
+            <button type="button" className="btn btn-ghost btn-ghost-sm" disabled={scanning} onClick={() => handleScanQr(field.id, 'image')}>
+              <ImagePlus size={16} />
+              QR מתמונה
+            </button>
+          </div>
+        )}
+        {scanError.id === field.id && scanError.message && (
+          <p className="error-text error-text-right">{scanError.message}</p>
+        )}
 
         {info.multiline ? (
           <textarea
@@ -321,6 +361,14 @@ export default function AddEntry() {
             )}
           </div>
         )}
+
+        {field.kind === 'totp' && !field.value.trim() && (
+          <p className="totp-help">
+            הצג את קוד ה-QR של האתר על המסך ולחץ "סרוק QR מהמסך", או הדבק כאן ידנית את המפתח שהאתר מציג.
+          </p>
+        )}
+        {field.kind === 'totp' && <TotpCode value={field.value} />}
+        {totpError && <p className="error-text error-text-right">{TOTP_ERRORS[totpError]}</p>}
 
         {strength && field.value && (
           <div

@@ -14,6 +14,9 @@
 // full of duplicates. The rules below are chosen so that re-importing a backup
 // of the vault you are already in is a no-op.
 
+import { toFieldList } from './entryFields';
+import { parseTotp } from './totp';
+
 // Two entries describe the same account when the site, the user and the
 // password all match. Folder, notes, icons and timestamps deliberately do not
 // count — those are the fields most likely to have drifted between two copies,
@@ -23,6 +26,15 @@ function entryFingerprint(entry) {
   return [entry.title, entry.username, entry.password]
     .map((v) => String(v ?? '').trim().toLowerCase())
     .join('\u0000');
+}
+
+// The 2FA keys an entry carries. These are the exception to the rule above: an
+// imported entry whose key exists nowhere in the open vault is kept even when
+// the rest matches, because dropping it can lock the user out of that account.
+function totpKeys(entry) {
+  return toFieldList(entry)
+    .filter((f) => f.kind === 'totp')
+    .map((f) => parseTotp(f.value).secret ?? f.value.trim());
 }
 
 function folderKey(folder) {
@@ -101,7 +113,13 @@ export function mergeVaultData(current, imported) {
 
   const entries = [...base.entries];
   const entryIds = new Set(entries.map((e) => e.id));
-  const seen = new Set(entries.map(entryFingerprint));
+  // fingerprint -> every 2FA key already held by an entry with that fingerprint
+  const seen = new Map();
+  const remember = (entry) => {
+    const fingerprint = entryFingerprint(entry);
+    seen.set(fingerprint, new Set([...(seen.get(fingerprint) ?? []), ...totpKeys(entry)]));
+  };
+  entries.forEach(remember);
   let entriesAdded = 0;
   let entriesSkipped = 0;
 
@@ -112,8 +130,8 @@ export function mergeVaultData(current, imported) {
     const folderId = entry.folderId ? folderIdMap.get(entry.folderId) ?? null : null;
     const candidate = { ...entry, folderId };
 
-    const fingerprint = entryFingerprint(candidate);
-    if (seen.has(fingerprint)) {
+    const known = seen.get(entryFingerprint(candidate));
+    if (known && totpKeys(candidate).every((key) => known.has(key))) {
       entriesSkipped++;
       continue;
     }
@@ -122,7 +140,7 @@ export function mergeVaultData(current, imported) {
     const added = { ...candidate, id };
     entries.push(added);
     entryIds.add(id);
-    seen.add(fingerprint);
+    remember(added);
     entriesAdded++;
   }
 

@@ -145,7 +145,7 @@ describe('field labels and kinds', () => {
   });
 
   it('masks exactly the kinds that hold secrets', () => {
-    expect(['password', 'secret', 'api'].every(isSecretKind)).toBe(true);
+    expect(['password', 'secret', 'api', 'totp'].every(isSecretKind)).toBe(true);
     expect(['username', 'url', 'note', 'text'].some(isSecretKind)).toBe(false);
   });
 

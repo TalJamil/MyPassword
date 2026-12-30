@@ -17,6 +17,7 @@
 export const FIELD_KINDS = [
   { kind: 'username', label: 'שם משתמש / אימייל', placeholder: 'user@example.com', secret: false },
   { kind: 'password', label: 'סיסמה', placeholder: 'הזן או חולל סיסמה', secret: true },
+  { kind: 'totp', label: 'קוד אימות (2FA)', placeholder: 'או הדבק ידנית את מפתח ההגדרה', secret: true },
   { kind: 'url', label: 'כתובת אתר (URL)', placeholder: 'https://example.com', secret: false },
   { kind: 'note', label: 'הערות', placeholder: 'הערות נוספות...', secret: false, multiline: true },
   { kind: 'text', label: 'טקסט חופשי', placeholder: 'ערך', secret: false },

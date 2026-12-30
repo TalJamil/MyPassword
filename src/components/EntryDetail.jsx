@@ -8,6 +8,8 @@ import { copyToClipboard as copyWithAutoClear } from '../utils/clipboard';
 import { useToast } from '../context/ToastContext';
 import { safeExternalUrl } from '../utils/url';
 import { toFieldList, fieldLabel, isSecretKind } from '../utils/entryFields';
+import { parseTotp, generateTotp, TOTP_ERRORS } from '../utils/totp';
+import TotpCode from './TotpCode';
 import {
   ATTACHMENT_ERRORS,
   attachmentKind,
@@ -93,7 +95,18 @@ export default function EntryDetail({
   };
 
   const renderValueRow = (field) => {
-    const secret = isSecretKind(field.kind);
+    const totp = field.kind === 'totp' ? parseTotp(field.value) : null;
+    if (totp?.error) {
+      return (
+        <div key={field.id} className="detail-field">
+          <span className="detail-field-label">{fieldLabel(field)}</span>
+          <span className="detail-copy-error">{TOTP_ERRORS[totp.error]}</span>
+        </div>
+      );
+    }
+    // For 2FA the useful value is the current code, which is short-lived and so
+    // shown unmasked. The key behind it stays in the edit form.
+    const secret = !totp && isSecretKind(field.kind);
     const shown = Boolean(revealed[field.id]);
     const fieldLink = field.kind === 'url' ? safeExternalUrl(field.value) : null;
     const copied = copyState.id === field.id && copyState.ok;
@@ -106,11 +119,16 @@ export default function EntryDetail({
           <button
             type="button"
             className={`detail-value-btn${copied ? ' copied' : ''}${failed ? ' copy-failed' : ''}`}
-            onClick={() => copy(field.value, field.id, fieldLabel(field))}
+            onClick={async () => copy(
+              // Generated on click, so it can never be the code that just expired.
+              totp ? await generateTotp(totp) : field.value,
+              field.id,
+              fieldLabel(field),
+            )}
             title="לחץ להעתקה"
           >
             <span className={secret && !shown ? 'detail-value password-hidden' : 'detail-value'}>
-              {secret && !shown ? '••••••••••' : field.value}
+              {totp ? <TotpCode value={field.value} /> : secret && !shown ? '••••••••••' : field.value}
             </span>
             <span className="detail-copy-hint">
               {copied && <><Check size={14} /> הועתק!</>}

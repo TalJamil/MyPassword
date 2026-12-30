@@ -174,3 +174,25 @@ describe('merge', () => {
     expect(data.entries.map((e) => e.title)).toEqual(['Bank', 'Gmail']);
   });
 });
+
+describe('merging 2FA keys', () => {
+  const account = (id, ...keys) => ({
+    id,
+    title: 'GitHub',
+    username: 'me',
+    password: 'pw',
+    fields: keys.map((value, i) => ({ id: `${id}-${i}`, kind: 'totp', label: '', value })),
+  });
+  const vault = (...entries) => ({ entries, folders: [], customCategories: [] });
+
+  it('keeps an imported entry whose key the open vault does not have', () => {
+    const { data } = mergeVaultData(vault(account('a')), vault(account('b', 'JBSWY3DPEHPK3PXP')));
+    expect(data.entries).toHaveLength(2);
+  });
+
+  it('still skips a copy that adds no new key', () => {
+    const current = vault(account('a', 'JBSWY3DPEHPK3PXP'));
+    expect(mergeVaultData(current, vault(account('b'))).stats.entriesAdded).toBe(0);
+    expect(mergeVaultData(current, vault(account('b', 'jbsw y3dp ehpk 3pxp'))).stats.entriesAdded).toBe(0);
+  });
+});

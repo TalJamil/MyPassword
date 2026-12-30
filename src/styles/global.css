@@ -3166,3 +3166,44 @@ select.input {
     animation: none;
   }
 }
+
+/* ============================
+   2FA codes
+   ============================ */
+.totp {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  direction: ltr;
+}
+
+.totp-code {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.totp-time {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  direction: rtl;
+}
+
+.totp-time-low {
+  color: var(--danger);
+}
+
+.totp-help {
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.totp-scan {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}

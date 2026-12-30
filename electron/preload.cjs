@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Image picker
   pickImage: () => ipcRenderer.invoke('pick-image'),
 
+  // 2FA setup QR code, from 'screen' or 'image'
+  scanQr: (source) => ipcRenderer.invoke('scan-qr', source),
+
   // Clipboard. Goes through the main process because the renderer's own
   // navigator.clipboard is refused by the permission handler.
   copySecret: (text, clearAfterMs) => ipcRenderer.invoke('clipboard-copy', text, clearAfterMs),

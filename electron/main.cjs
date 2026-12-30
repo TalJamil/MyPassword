@@ -11,6 +11,7 @@ const {
   buildRecoveryDocumentHtml,
 } = require('./recoveryPdf.cjs');
 const { copySecret, clearIfUnchanged } = require('./secretClipboard.cjs');
+const { scanImageFile, scanScreens } = require('./qrScan.cjs');
 
 // Move userData to a local folder (not OneDrive) to avoid cache permission errors
 const localAppData = path.join(os.homedir(), 'AppData', 'Local', 'MyPassword');
@@ -282,6 +283,31 @@ ipcMain.handle('pick-image', async () => {
 
   const base64 = fs.readFileSync(filePath).toString('base64');
   return { dataUrl: `data:${mime};base64,${base64}` };
+});
+
+// ---------------------------------------------------------------------------
+// 2FA QR codes — see electron/qrScan.cjs. Only ever runs on an explicit click.
+// ---------------------------------------------------------------------------
+ipcMain.handle('scan-qr', async (_event, source) => {
+  if (source === 'screen') {
+    try {
+      return await scanScreens(mainWindow);
+    } catch {
+      return { error: 'capture-failed' };
+    }
+  }
+
+  const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+    title: 'בחר תמונה של קוד QR',
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }],
+    properties: ['openFile'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+  try {
+    return await scanImageFile(result.filePaths[0]);
+  } catch {
+    return { error: 'read-failed' };
+  }
 });
 
 // ---------------------------------------------------------------------------
